@@ -697,7 +697,7 @@
         "uuid": "4ae1783b-2f4f-480b-b540-e435c199f4d2"
       }
     ],
-    "used_designators": "H1-4,BZ1,#FLG1-3,ESP32_LEFT1,R1-16,J1-4,C1-3,#PWR1-21,U1,TRACKPAD1,D1-3,JOYSTICK1,SW1-7,ESP32_RIGHT1",
+    "used_designators": "H1-4,BZ1,#FLG1-3,R1-16,J1-4,ESP32_LEFT1,C1-3,#PWR1-21,U1,TRACKPAD1,D1-3,JOYSTICK1,SW1-7,ESP32_RIGHT1",
     "variants": []
   },
   "sheets": [
