@@ -10,7 +10,7 @@
 //      vs. hardware fixes (12 kOhm pull-down, digital SW5, live 3V3 divider).
 
 #include "Storage.h"
-#include "esp32-hal-adc.h"
+#include "Arduino.h"
 #include "Calibration.h"
 #include "Output.h"
 
@@ -84,7 +84,7 @@ void Calibration::enterState(CalState next, uint32_t now_ms) {
       _output->playSound(Sound::Tick);
       break;
     case CalState::Done:
-      _output->setRgb(colors::Blue, LedId::Rgb1);
+      _output->setRgb(colors::Off, LedId::Rgb1);
       _output->playSound(Sound::CalDone);
       break;
     case CalState::Aborted:

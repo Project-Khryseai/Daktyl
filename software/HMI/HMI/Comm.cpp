@@ -5,11 +5,38 @@
 #include <string.h>
 #include "Comm.h"
 
+static QueueHandle_t s_status_queue = nullptr;
+
+static void handleStatusPacket(const uint8_t* data, int len) {
+  if (!s_status_queue || !data || len != static_cast<int>(sizeof(StatusPacket))) {
+    return;
+  }
+  StatusPacket pkt{};
+  memcpy(&pkt, data, sizeof(pkt));
+  xQueueSend(s_status_queue, &pkt, 0);
+}
+
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+static void onEspNowRecv(const esp_now_recv_info_t* /*info*/, const uint8_t* data, int len) {
+  handleStatusPacket(data, len);
+}
+#else
+static void onEspNowRecv(const uint8_t* /*mac*/, const uint8_t* data, int len) {
+  handleStatusPacket(data, len);
+}
+#endif
+
 bool Comm::begin(const uint8_t dongle_mac[6]) {
-  memcpy(_peer_mac, dongle_mac, 6);
+  static constexpr uint8_t kBroadcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+  memcpy(_peer_mac, dongle_mac ? dongle_mac : kBroadcast, 6);
+
+  if (!s_status_queue) {
+    s_status_queue = xQueueCreate(8, sizeof(StatusPacket));
+    if (!s_status_queue) return false;
+  }
 
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);
+  WiFi.setSleep(false);  // avoid modem-sleep TX latency spikes
 
   const esp_err_t ch_err = esp_wifi_set_channel(protocol::ESP_NOW_CHANNEL, WIFI_SECOND_CHAN_NONE);
   if (ch_err != ESP_OK) {
@@ -18,6 +45,11 @@ bool Comm::begin(const uint8_t dongle_mac[6]) {
 
   if (esp_now_init() != ESP_OK) {
     Serial.println("[Comm] esp_now_init failed");
+    return false;
+  }
+
+  if (esp_now_register_recv_cb(onEspNowRecv) != ESP_OK) {
+    Serial.println("[Comm] register_recv_cb failed");
     return false;
   }
 
@@ -33,67 +65,32 @@ bool Comm::begin(const uint8_t dongle_mac[6]) {
     return false;
   }
 
+  _ready = true;
   return true;
 }
 
-void Comm::fillHeader(protocol::Header& hdr, protocol::MsgType type) {
-  hdr.version = protocol::PROTOCOL_VERSION;
-  hdr.type = static_cast<uint8_t>(type);
-  hdr.seq = _seq++;
-}
+bool Comm::sendSnapshot(InputSnapshot& snap) {
+  if (!_ready) {
+    ++_tx_fail;
+    return false;
+  }
 
-bool Comm::sendBytes(const void* data, size_t len) {
-  const esp_err_t err = esp_now_send(_peer_mac, static_cast<const uint8_t*>(data), len);
+  snap.seq = ++_seq;
+  const esp_err_t err = esp_now_send(
+    _peer_mac,
+    reinterpret_cast<const uint8_t*>(&snap),
+    sizeof(snap));
   if (err != ESP_OK) {
     ++_tx_fail;
     return false;
   }
+  ++_tx_ok;
   return true;
 }
 
-bool Comm::sendHeartbeat(uint8_t layout_id, uint8_t shift_depth) {
-  protocol::MsgHeartbeat msg{};
-  fillHeader(msg.hdr, protocol::MSG_HEARTBEAT);
-  msg.layout_id = layout_id;
-  msg.shift_depth = shift_depth;
-  return sendBytes(&msg, sizeof(msg));
-}
-
-bool Comm::sendKeyboard(uint8_t mods, const uint8_t keys[6]) {
-  protocol::MsgHidKeyboard msg{};
-  fillHeader(msg.hdr, protocol::MSG_HID_KEYBOARD);
-  msg.mods = mods;
-  if (keys) {
-    memcpy(msg.keys, keys, 6);
-  }
-  return sendBytes(&msg, sizeof(msg));
-}
-
-bool Comm::sendMouse(int16_t dx, int16_t dy, int8_t wheel, int8_t hwheel, uint8_t buttons) {
-  protocol::MsgHidMouse msg{};
-  fillHeader(msg.hdr, protocol::MSG_HID_MOUSE);
-  msg.dx = dx;
-  msg.dy = dy;
-  msg.wheel = wheel;
-  msg.hwheel = hwheel;
-  msg.buttons = buttons;
-  return sendBytes(&msg, sizeof(msg));
-}
-
-bool Comm::sendConsumer(uint16_t usage_code) {
-  protocol::MsgHidConsumer msg{};
-  fillHeader(msg.hdr, protocol::MSG_HID_CONSUMER);
-  msg.usage_code = usage_code;
-  return sendBytes(&msg, sizeof(msg));
-}
-
-bool Comm::sendCmd(protocol::DongleCmdPhys phys, uint8_t p1, uint8_t p2, uint32_t u32, float f32) {
-  protocol::MsgDongleCmd msg{};
-  fillHeader(msg.hdr, protocol::MSG_DONGLE_CMD);
-  msg.phys_out_type = static_cast<uint8_t>(phys);
-  msg.p1 = p1;
-  msg.p2 = p2;
-  msg.u32 = u32;
-  msg.f32 = f32;
-  return sendBytes(&msg, sizeof(msg));
+bool Comm::popStatus(StatusPacket& out) {
+  if (!s_status_queue) return false;
+  if (xQueueReceive(s_status_queue, &out, 0) != pdTRUE) return false;
+  ++_rx_status;
+  return true;
 }

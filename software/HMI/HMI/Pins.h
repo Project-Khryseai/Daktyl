@@ -21,15 +21,15 @@ static constexpr uint8_t PIN_SCL = 22;  // D22 (R9 4.7k pull-up)
 // SPDT + 4 tactile NEEDS calibration
 static constexpr uint8_t PIN_LADDER_ADC = 39;  // VN  (input-only, ext. 22k pull-down R6)
 
-// Encoder 1 RESERVED
-static constexpr uint8_t PIN_ENC1_A = 25;   // D25 (SW6)
-static constexpr uint8_t PIN_ENC1_B = 26;   // D26 (SW6)
-static constexpr uint8_t PIN_ENC1_SW = 23;  // D23 (SW6 push)
-
 // Encoder 2
-static constexpr uint8_t PIN_ENC2_A = 27;   // D27 (SW7)
-static constexpr uint8_t PIN_ENC2_B = 32;   // D32 (SW7)
-static constexpr uint8_t PIN_ENC2_SW = 33;  // D33 (SW7 push)
+static constexpr uint8_t PIN_ENC2_A = 25;   // D25 (SW6)
+static constexpr uint8_t PIN_ENC2_B = 26;   // D26 (SW6)
+static constexpr uint8_t PIN_ENC2_SW = 23;  // D23 (SW6 push)
+
+// Encoder 1 RESERVED
+static constexpr uint8_t PIN_ENC1_A = 27;   // D27 (SW7)
+static constexpr uint8_t PIN_ENC1_B = 32;   // D32 (SW7)
+static constexpr uint8_t PIN_ENC1_SW = 33;  // D33 (SW7 push)
 
 // =============== OUTPUT ==============
 // RGB 1 RESERVED
