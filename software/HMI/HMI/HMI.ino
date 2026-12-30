@@ -73,8 +73,9 @@ static InputSnapshot buildSnapshot() {
   s.joyY = floatToI16(joy.y);
 
   // Cumulative 16-bit signed wrap handles deltas cleanly on the dongle.
-  s.encCount[0] = static_cast<int16_t>(input.getEncoderTotal(EncId::Enc1));
-  s.encCount[1] = static_cast<int16_t>(input.getEncoderTotal(EncId::Enc2));
+  // 4 quadrature edges = 1 detent; +2 switches halfway between detents
+  s.encCount[0] = static_cast<int16_t>((input.getEncoderTotal(EncId::Enc1) + 2) >> 2);
+  s.encCount[1] = static_cast<int16_t>((input.getEncoderTotal(EncId::Enc2) + 2) >> 2);
 
   const TrackpadState& tp = input.getTrackpadState();
   updateTrackpadIds(tp);

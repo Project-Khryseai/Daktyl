@@ -450,7 +450,7 @@ void Output::halHidMedia(uint16_t usage) {
 }
 
 void Output::halHmiLed(uint8_t /*flags*/, uint8_t r, uint8_t g, uint8_t b) {
-  if (_config_mode && !_live_phys) return;
+  if (_config_mode && !_live_hid) return;
   if (!_send_status) return;
   StatusPacket pkt{};
   pkt.flags = protocol::STATUS_FLAG_RGB2;  // user LED only; RGB1 is reserved for layout color

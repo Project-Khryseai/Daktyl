@@ -719,16 +719,16 @@ LED 0 180 255"></textarea>
             { c: 'Flow', s: 'SUPPRESS PERIODIC <name>', d: 'Block matching PERIODIC loop(s) from triggering on all layers (optional layer prefix: SUPPRESS <layer> PERIODIC <name>)' },
             { c: 'Flow', s: 'UNSUPPRESS <trigger> [hook]', d: 'Re-enable matching hook(s) (optional layer prefix: UNSUPPRESS <layer> <trigger> [hook])' },
             { c: 'Flow', s: 'UNSUPPRESS PERIODIC <name>', d: 'Re-enable matching PERIODIC loop(s) (optional layer prefix: UNSUPPRESS <layer> PERIODIC <name>)' },
-            { c: 'Flow', s: 'SKIP_IF_NOT <var> <cmp> <imm> <n>', d: 'Skip next <n> steps unless condition holds (cmp: EQ NE GT LT GTE LTE BIT_SET BIT_CLR == != > < >= <=)' },
-            { c: 'Flow', s: 'SKIP <n>', d: 'Skip forward <n> steps' },
+            { c: 'Flow', s: 'IF <var> <cmp> <number>', d: 'Enter if condition holds (cmp: EQ NE GT LT GTE LTE BIT_SET BIT_CLR == != > < >= <=)' },
             { c: 'Flow', s: 'REPEAT <n>', d: 'Unrolled compile-time repeat (max 64); close with END' },
-            { c: 'Flow', s: 'END', d: 'Close REPEAT block' },
+            { c: 'Flow', s: 'END', d: 'Close IF or REPEAT' },
             { c: 'Flow', s: 'NOP', d: 'No-op step' },
 
+            { c: 'Vars', s: 'READ_INPUT <var> <SRC>', d: 'Read HMI input into <var>. Alias: REG_READ_INPUT. e.g. READ_INPUT dx ENC_D' },
             { c: 'Vars', s: 'SET <var> = <val|var>', d: 'Assign int32 literal or another var. Alias: REG_SET. e.g. SET RED = 50' },
             { c: 'Vars', s: 'CALC <var> = <var> <op> <val|var>', d: 'In-place op on <var> (+ - * / % & | ^ << >>). e.g. CALC RED = RED + 10' },
             { c: 'Vars', s: 'CLAMP <var> <min> <max>', d: 'Limit <var> to [<min>, <max>]. Alias: REG_CLAMP' },
-            { c: 'Vars', s: 'READ_INPUT <var> <SRC>', d: 'Read HMI input into <var>. Alias: REG_READ_INPUT. e.g. READ_INPUT dx ENC_D' },
+            { c: 'Vars', s: 'MAP <var> = <var> <inLo> <inHi> <outLo> <outHi>', d: 'Rescale a value from one range to another (integers, no clamping)' },
 
             { c: 'IO', s: 'LED <r> <g> <b>', d: 'Set HMI user RGB2 (all 3 vars, or all 3 immediates 0..255 — do not mix)' },
             { c: 'IO', s: 'BEEP <freqHz> <ms>', d: 'Play piezo tone on HMI. Alias: HMI_BEEP. e.g. BEEP 1200 40' },
@@ -853,6 +853,7 @@ LED 0 180 255"></textarea>
                         if (p[3] && !isNaN(+p[3])) s.params[key] = parseInt(p[3], 10);
                         if (p.slice(3).some(x => x.toUpperCase() === 'SUPPRESS')) s.suppress[key] = true;
                     } else { target = null; key = null; }
+                    if (key && p.some(x => x.toUpperCase() === 'SUPPRESS')) s.suppress[key] = true;
                     continue;
                 }
                 if (target) { target[key].push(raw); continue; }
@@ -864,7 +865,7 @@ LED 0 180 255"></textarea>
                 else if ((m = t.match(/^RGB\s+(\d+)\s+(\d+)\s+(\d+)/i))) s.rgb = [+m[1], +m[2], +m[3]];
                 else if ((m = t.match(/^SHIFT\s+(\S+)/i))) tryAddLayer(m[1]);
                 else if ((m = t.match(/^BLOB\s+(.+)/i))) s.blobHex = (s.blobHex ? s.blobHex + ' ' : '') + m[1].trim();
-                else if ((m = t.match(/^VAR\s+(\w+)\s*=\s*(.+)/i))) { if (s.vars.length < MAX_VARS) s.vars.push({ name: m[1], init: m[2].trim(), locked: false }); }
+                else if ((m = t.match(/^VAR\s+(\w+)\s*=\s*(.+)/i))) { if (s.vars.length < MAX_VARS) s.vars.push({ name: m[1], init: 0, locked: false }); }
                 else s.extras.push(raw);
             }
             for (const map of [s.blocks]) {
@@ -1229,7 +1230,8 @@ LED 0 180 255"></textarea>
                 };
 
                 const ini = document.createElement('input');
-                ini.type = 'text'; ini.value = v.init; ini.placeholder = 'init'; ini.disabled = !!v.locked;
+                ini.type = 'text'; ini.value = '0'; ini.disabled = true;
+                ini.title = 'Starts at 0. Use SET in LAYOUT ON_ENTER to change it.';
                 ini.oninput = () => { v.init = ini.value; renderLiveVars(); refreshPreview(); };
 
                 const lv = document.createElement('span');
@@ -1382,6 +1384,7 @@ LED 0 180 255"></textarea>
             curLayer = 'base'; curTrig = 'BTN_1'; curHook = 'ON_PRESS';
             renderAll();
             setStatus(`Selected slot ${curSlot}.`);
+            if (!localCache[curSlot]) loadSource(curSlot);
         };
         $('layoutName').oninput = () => { state.name = $('layoutName').value; refreshPreview(); };
         $('layoutRgb').oninput = () => { state.rgb = hexToRgb($('layoutRgb').value); refreshPreview(); };
@@ -1670,19 +1673,25 @@ LED 0 180 255"></textarea>
             };
             const findInSrc = (...toks) => toks.find(x => x != null && IN_SRC[String(x).toUpperCase()] != null);
             const lines = rawText.split(/\r?\n/).map(l => l.split('#')[0].trim()).filter(Boolean);
-            const flat = [];
-            for (let i = 0; i < lines.length; i++) {
-                const m = lines[i].match(/^REPEAT\s+(\d+)$/i);
-                if (m) {
-                    const n = Math.min(64, parseInt(m[1], 10) || 1);
-                    const body = [];
-                    i++;
-                    while (i < lines.length && !/^END$/i.test(lines[i])) { body.push(lines[i]); i++; }
-                    for (let k = 0; k < n; k++) flat.push(...body);
-                } else if (!/^END$/i.test(lines[i])) {
-                    flat.push(lines[i]);
+            const expand = list => {                    // unrolls REPEAT blocks
+                const out = [];
+                for (let i = 0; i < list.length; i++) {
+                    const m = list[i].match(/^REPEAT\s+(\d+)$/i);
+                    if (!m) { out.push(list[i]); continue; }
+                    let depth = 1, j = i + 1;
+                    for (; j < list.length; j++) {
+                        if (/^(IF|REPEAT)\b/i.test(list[j])) depth++;
+                        else if (/^END$/i.test(list[j]) && --depth === 0) break;
+                    }
+                    if (depth) throw new Error('REPEAT without END');
+                    const body = expand(list.slice(i + 1, j));
+                    for (let k = 0; k < Math.min(64, +m[1] || 1); k++) out.push(...body);
+                    i = j;
                 }
-            }
+                return out;
+            };
+            const flat = expand(lines);
+            let openIfs = 0;
             const steps = [];
             for (const line of flat) {
                 const t = line.split(/[\s,=]+/).filter(Boolean);
@@ -1693,11 +1702,17 @@ LED 0 180 255"></textarea>
                     steps.push(parseSuppressDirective(cmd, t.slice(1), line));
                 }
                 else if (cmd === 'DELAY' || cmd === 'WAIT' || cmd === 'SLEEP' || cmd === 'WAIT_MS') s(OP.WAIT_MS, 0, 0, 0, 0, parseImm(t[1], cmd));
-                else if (cmd === 'SKIP') s(OP.SKIP, 0, 0, parseImm(t[1], 'SKIP'));
-                else if (cmd === 'SKIP_IF_NOT') {
-                    const r = vIdx(t[1]); if (r < 0) throw new Error('Unknown var: ' + t[1]);
-                    const cmp = CMP[(t[2] || '').toUpperCase()]; if (cmp == null) throw new Error('Bad cmp: ' + t[2]);
-                    s(OP.SKIP_IF_NOT, cmp, r, parseImm(t[4], 'SKIP_IF_NOT <n>'), 0, parseImm(t[3], 'SKIP_IF_NOT <imm>'));
+                else if (cmd === 'IF') {
+                    const m = line.match(/^IF\s+(\w+)\s*(==|!=|>=|<=|>|<|EQ|NE|GTE|LTE|GT|LT|BIT_SET|BIT_CLR)\s*(\S+)$/i);
+                    if (!m) throw new Error('Use: IF <var> <cmp> <number>');
+                    const r = vIdx(m[1]); if (r < 0) throw new Error('Unknown var: ' + m[1]);
+                    s(OP.SKIP_IF_NOT, CMP[m[2].toUpperCase()], r, 0, 0, parseImm(m[3], 'IF'));
+                    steps[steps.length - 1]._if = true;
+                    openIfs++;
+                }
+                else if (cmd === 'END') {
+                    if (--openIfs < 0) throw new Error('END without IF');
+                    steps.push({ _end: true });
                 }
                 else if (cmd === 'STOP_HOOK') {
                     if ((t[1] || '').toUpperCase() === 'MATCH_PRESS') s(OP.STOP_HOOK, 1, 0);
@@ -1774,6 +1789,19 @@ LED 0 180 255"></textarea>
                     if (rhsIdx >= 0) s(alu, 1, dst, rhsIdx);
                     else s(alu, 0, dst, 0, 0, parseImm(t[4], 'CALC'));
                 }
+                else if (cmd === 'MAP') {
+                // MAP dst = src inLo inHi outLo outHi
+                const dst = vIdx(t[1]), src = vIdx(t[2]);
+                if (dst < 0 || src < 0) throw new Error('MAP: unknown var');
+                const [inLo, inHi, outLo, outHi] = [3, 4, 5, 6].map(i => parseImm(t[i], 'MAP range'));
+                if (inLo === inHi) throw new Error('MAP: source range is empty');
+
+                s(OP.REG_SET, 1, dst, src);                        // dst = src
+                s(OP.REG_SUB, 0, dst, 0, 0, inLo);                 // dst -= inLo
+                s(OP.REG_MUL, 0, dst, 0, 0, outHi - outLo);        // dst *= output span
+                s(OP.REG_DIV, 0, dst, 0, 0, inHi - inLo);          // dst /= input span
+                s(OP.REG_ADD, 0, dst, 0, 0, outLo);                // dst += outLo
+            }
                 else if (cmd === 'CLAMP' || cmd === 'REG_CLAMP') {
                     const dst = vIdx(t[1]); if (dst < 0) throw new Error('Unknown var: ' + t[1]);
                     const lo = parseImm(t[2], 'CLAMP <min>');
@@ -1806,8 +1834,19 @@ LED 0 180 255"></textarea>
                 else if (cmd === 'REG_LOG') { const r = vIdx(t[2]); if (r < 0) throw new Error('Unknown var: ' + t[2]); s(OP.REG_LOG, parseNum(t[1]) & 0xFF, r); }
                 else throw new Error('Unknown op: ' + cmd);
             }
+            if (openIfs) throw new Error('IF without END');
             return steps;
         }
+
+        function resolveIfs(steps) {      // turns IF/END into skip counts
+                const out = [], open = [];
+                for (const st of steps) {
+                    if (st._end) { const i = open.pop(); out[i].b = out.length - i - 1; continue; }
+                    if (st._if) open.push(out.length);
+                    out.push({ ...st });
+                }
+                return out;
+            }
 
         // v4 binary compiler matching Dongle LayoutFormat.h (4744 B)
         // Desugars SUPPRESS / UNSUPPRESS into SKIP_IF_NOT guards at step 0 (blocks re-trigger, lets running hooks finish)
@@ -1846,9 +1885,13 @@ LED 0 180 255"></textarea>
                     trig = hkName === 'ON_RELEASE' ? TRIG_ID.RELEASE : hkName === 'ON_HOLD' ? TRIG_ID.HOLD : TRIG_ID.PRESS;
                 } else continue;
 
-                const rawSteps = compileSteps(body, usedRegs);
+                let rawSteps;
+                    try { rawSteps = compileSteps(body, usedRegs); }
+                    catch (e) { throw new Error(`${k}: ${e.message}`); }
                 if (!rawSteps.length) continue;
-                entries.push({ key: k, layIdx, trigNorm, hkName, periodicName, trig, flags: state.suppress[k] ? 1 : 0, arg, rawSteps });
+                const hold = hkName === 'ON_HOLD'
+                    ? Math.min(255, Math.max(1, Math.round((state.params[k] || 500) / 10))) : 0;
+                entries.push({ key: k, layIdx, trigNorm, hkName, periodicName, trig, flags: state.suppress[k] ? 1 : 0, arg, rawSteps, hold });
             }
 
             // Pass 1.5: resolve SUPPRESS / UNSUPPRESS target hook indices
@@ -1901,7 +1944,7 @@ LED 0 180 255"></textarea>
             const hooks = [], allSteps = [];
             for (let i = 0; i < entries.length; i++) {
                 const e = entries[i];
-                const bodySteps = [];
+                let bodySteps = [];
                 for (const st of e.rawSteps) {
                     if (!st._sup) { bodySteps.push(st); continue; }
                     const activeHits = (st._hits || []).filter(h => targetedSet.has(h));
@@ -1918,6 +1961,7 @@ LED 0 180 255"></textarea>
                         }
                     }
                 }
+                bodySteps = resolveIfs(bodySteps);
                 if (!bodySteps.length) continue;
                 const finalSteps = [];
                 if (targetedSet.has(i)) {
@@ -1932,7 +1976,7 @@ LED 0 180 255"></textarea>
                     }
                 }
                 finalSteps.push(...bodySteps);
-                hooks.push({ layer: e.layIdx, trigger: e.trig, flags: e.flags, triggerArg: e.arg, stepOffset: allSteps.length, stepCount: finalSteps.length });
+                hooks.push({ layer: e.layIdx, trigger: e.trig, flags: e.flags, triggerArg: e.arg, stepOffset: allSteps.length, stepCount: finalSteps.length, hold: e.hold });
                 allSteps.push(...finalSteps);
             }
 
@@ -1943,7 +1987,7 @@ LED 0 180 255"></textarea>
             const dv = new DataView(out.buffer);
             hooks.forEach((h, i) => {
                 const o = i * 10;
-                dv.setUint8(o, h.layer); dv.setUint8(o + 1, h.trigger); dv.setUint8(o + 2, h.flags); dv.setUint8(o + 3, 0);
+                dv.setUint8(o, h.layer); dv.setUint8(o + 1, h.trigger); dv.setUint8(o + 2, h.flags); dv.setUint8(o + 3, h.hold);
                 dv.setUint16(o + 4, h.triggerArg, true); dv.setUint16(o + 6, h.stepOffset, true); dv.setUint16(o + 8, h.stepCount, true);
             });
             allSteps.forEach((st, i) => {
@@ -1973,6 +2017,7 @@ LED 0 180 255"></textarea>
                 const qs = `?slot=${curSlot}&name=${nm}&rgb=${rgb}${save ? '&save=1' : ''}`;
                 const fd = new FormData();
                 fd.append('layout', new Blob([c.bin], { type: 'application/octet-stream' }), 'layout.bin');
+                if (save) fd.append('source', serializeObj(state));
                 const r = await fetch('/api/layout' + qs, { method: 'POST', body: fd });
                 const j = await r.json();
                 if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status));
@@ -2050,11 +2095,20 @@ LED 0 180 255"></textarea>
             }
         }
 
+        async function loadSource(slot) {
+            if (IS_FILE) return;
+            const r = await fetch(`/api/source?slot=${slot}`, { cache: 'no-store' });
+            if (!r.ok || slot !== curSlot) return;
+            state = parseLayout(await r.text());
+            curLayer = 'base'; curTrig = 'BTN_1'; curHook = 'ON_PRESS';
+            renderAll();
+        }
+
         renderHelpCats();
         renderHelpList();
         renderAll();
         if (!IS_FILE) {
-            fetchCatalog();
+            fetchCatalog().then(() => loadSource(curSlot));
             setInterval(pollStatus, 150);
             setInterval(paintHooks, 100);
         }

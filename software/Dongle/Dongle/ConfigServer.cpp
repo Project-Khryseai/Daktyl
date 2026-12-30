@@ -128,6 +128,15 @@ void ConfigServer::registerRoutes() {
   _server.on("/api/calibrate", HTTP_POST, [this]() {
     handleCalibrate();
   });
+  _server.on("/api/source", HTTP_GET, [this]() {
+    const int slot = _server.arg("slot").toInt();
+    const String text = _hooks.readSource ? _hooks.readSource(slot) : String();
+    if (text.length() == 0) {
+      sendError(404, "No source for this slot");
+      return;
+    }
+    _server.send(200, "text/plain; charset=utf-8", text);
+  });
   _server.onNotFound([this]() {
     sendError(404, "Not found");
   });
@@ -215,6 +224,13 @@ void ConfigServer::sendStatusJson() {
   size_t pos = (w > 0) ? static_cast<size_t>(w) : 0;
 
   pos = appendJsonStr(s_json_buf, sizeof(s_json_buf), pos, st.layout_source);
+
+  pos += snprintf(s_json_buf + pos, sizeof(s_json_buf) - pos, ",\"usr\":[");
+  for (uint8_t i = 0; i < MAX_REGS; ++i) {
+    pos += snprintf(s_json_buf + pos, sizeof(s_json_buf) - pos, "%s%ld",
+                    i ? "," : "", static_cast<long>(st.regs[i]));
+  }
+  pos += snprintf(s_json_buf + pos, sizeof(s_json_buf) - pos, "]");
 
   w = snprintf(s_json_buf + pos, sizeof(s_json_buf) - pos, ",\"allowed_gpio\":");
   if (w > 0) pos += static_cast<size_t>(w);
@@ -349,6 +365,10 @@ void ConfigServer::handlePostLayoutDone() {
                                   : (_hooks.saveNvs ? _hooks.saveNvs() : ConfigSaveResult{});
     if (!sr.ok) {
       sendError(500, "Applied to RAM, but save failed");
+      return;
+    }
+    if (_server.hasArg("source") && !(_hooks.saveSource && _hooks.saveSource(slot, _server.arg("source")))) {
+      sendError(500, "Layout saved, but source was not");
       return;
     }
     snprintf(s_json_buf, sizeof(s_json_buf),

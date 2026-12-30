@@ -10,6 +10,7 @@
 #include "Output.h"
 #include "LayoutStore.h"
 #include "ConfigServer.h"
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);  // LayoutImage copies are ~4.7 KB each
 
 namespace {
 
@@ -174,7 +175,8 @@ bool applyLayout(const daktyl::Layout& candidate, const char* source, uint32_t n
 }
 
 bool loadFromNvs(uint32_t now_ms) {
-  if (!gLayoutStore.loadSlot(0, gLayout)) {
+  s_activeLayout = gLayoutStore.firstUsedSlot();
+  if (!gLayoutStore.loadSlot(s_activeLayout, gLayout)) {
     Serial.println("[STORE] Slot 0 empty or invalid");
     return false;
   }
@@ -213,7 +215,7 @@ daktyl::ConfigHooks makeConfigHooks() {
     return &gLayout;
   };
   h.getStatus = []() -> daktyl::ConfigStatus {
-    return {
+    daktyl::ConfigStatus st{
       gSeqTracker.isConnected(),
       gEngine.deadmanFired(),
       gEngine.layerMask(),
@@ -222,6 +224,8 @@ daktyl::ConfigHooks makeConfigHooks() {
       gLayoutSource,
       gLastButtons,
     };
+    for (uint8_t i = 0; i < daktyl::MAX_REGS; ++i) st.regs[i] = gEngine.reg(i);
+    return st;
   };
   h.setGating = [](bool cfg, bool live_hid, bool live_phys) {
     gOutput.setConfigGating(cfg, live_hid, live_phys);
@@ -295,6 +299,12 @@ daktyl::ConfigHooks makeConfigHooks() {
     StatusPacket pkt{};
     pkt.flags = protocol::STATUS_FLAG_CALIBRATE;
     return gComm.sendRaw(&pkt, sizeof(pkt));
+  };
+  h.saveSource = [](uint8_t slot, const String& text) -> bool {
+    return gLayoutStore.saveSource(slot, text);
+  };
+  h.readSource = [](uint8_t slot) -> String {
+    return gLayoutStore.loadSource(slot);
   };
   return h;
 }
@@ -457,7 +467,6 @@ static void handleSystemEnc1(const InputSnapshot& snap, uint32_t nowMs) {
   if (!s_enc1Init) {
     s_lastEnc1 = snap.encCount[0];
     s_enc1Init = true;
-    s_activeLayout = gLayoutStore.firstUsedSlot();
     s_pendingLayout = s_activeLayout;
     const auto& m = gLayoutStore.getMeta(s_activeLayout);
     sendRgb1(m.rgb[0], m.rgb[1], m.rgb[2]);
@@ -546,13 +555,10 @@ void loop() {
   InputSnapshot snap{};
   uint8_t src_mac[6]{};
   while (gComm.popSnapshot(snap, src_mac)) {
+    gComm.updatePeer(src_mac);
     if (gSeqTracker.accept(snap.seq, now)) {
       gLastButtons = snap.buttons;
       handleSystemEnc1(snap, now);
-      gEngine.ingestSnapshot(snap, now);
-    }
-    gComm.updatePeer(src_mac);
-    if (gSeqTracker.accept(snap.seq, now)) {
       gEngine.ingestSnapshot(snap, now);
     }
   }

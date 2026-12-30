@@ -14,6 +14,7 @@ struct ConfigStatus {
   uint32_t drop_count = 0;
   const char* layout_source = "DEFAULT";
   uint32_t buttons = 0;
+  int32_t regs[MAX_REGS] = {};
 };
 
 struct ConfigSaveResult {
@@ -50,6 +51,8 @@ struct ConfigHooks {
   bool (*clearSlot)(uint8_t slot) = nullptr;
   void (*writeLayoutsJson)(char* dst, size_t cap) = nullptr;
   bool (*triggerCalibrate)() = nullptr;
+  bool (*saveSource)(uint8_t slot, const String& text) = nullptr;
+  String (*readSource)(uint8_t slot) = nullptr;
 };
 
 class ConfigServer {

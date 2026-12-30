@@ -107,6 +107,13 @@ private:
   uint8_t lastTpFlags_ = 0;
   uint32_t lastTpDownMs_[2] = { 0, 0 };
 
+  void handleHolds(uint32_t nowMs);
+  void handleLayerChanges();
+
+  uint32_t holdPendingMask_ = 0;  // buttons waiting for ON_HOLD
+  uint32_t pressedAtMs_[NUM_BUTTONS]{};
+  uint8_t lastLayerMask_ = 0;
+
   Hal hal_;
   Layout layout_{};
   HookState hookStates_[MAX_HOOKS]{};

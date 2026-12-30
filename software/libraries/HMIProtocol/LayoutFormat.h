@@ -165,7 +165,7 @@ namespace daktyl
     uint8_t layer;
     Trigger trigger;
     uint8_t flags; // FLAG_SUPPRESS
-    uint8_t reserved;
+    uint8_t holdTime;
     uint16_t triggerArg; // buttonId (0..31), periodMs for PERIODIC, or encIdx (0..1)
     uint16_t stepOffset; // index into Layout::steps[]
     uint16_t stepCount;

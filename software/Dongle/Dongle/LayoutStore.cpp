@@ -109,12 +109,17 @@ bool LayoutStore::loadSlot(uint8_t slot, Layout& out) {
   return true;
 }
 
+static String sourcePath(uint8_t slot) {
+  return String(kDir) + "/" + slot + ".txt";
+}
+
 bool LayoutStore::clearSlot(uint8_t slot) {
   if (!mounted_ || slot >= MAX_LAYOUT_SLOTS) return false;
   char path[32];
   slotPath(slot, path, sizeof(path));
   if (LittleFS.exists(path)) LittleFS.remove(path);
   memset(&meta_[slot], 0, sizeof(SlotMeta));
+  LittleFS.remove(sourcePath(slot));
   return saveCatalog();
 }
 
@@ -133,6 +138,25 @@ uint8_t LayoutStore::nextUsedSlot(uint8_t current, int8_t dir) const {
     if (meta_[idx].used) return static_cast<uint8_t>(idx);
   }
   return current;
+}
+
+
+
+bool LayoutStore::saveSource(uint8_t slot, const String& text) {
+  if (!mounted_ || slot >= MAX_LAYOUT_SLOTS) return false;
+  File f = LittleFS.open(sourcePath(slot), "w");
+  if (!f) return false;
+  const size_t written = f.print(text);
+  f.close();
+  return written == text.length();
+}
+
+String LayoutStore::loadSource(uint8_t slot) {
+  if (!mounted_ || !LittleFS.exists(sourcePath(slot))) return String();
+  File f = LittleFS.open(sourcePath(slot), "r");
+  const String text = f.readString();
+  f.close();
+  return text;
 }
 
 } // namespace daktyl

@@ -112,7 +112,9 @@ void Engine::resetRuntime(uint32_t nowMs) {
   txQueue_.clear();
   memset(hookStates_, 0, sizeof(hookStates_));
   memset(regs_, 0, sizeof(regs_));
-  regValidMask_ = 0;
+  regValidMask_ = 0xFFFF;
+  holdPendingMask_ = 0;
+  lastLayerMask_ = 0;
   layerMask_ = 1;
   memset(originLayer_, ORIGIN_NONE, sizeof(originLayer_));
 
@@ -187,22 +189,27 @@ void Engine::ingestSnapshot(const InputSnapshot& snap, uint32_t nowMs) {
 
     bool pressed = (snap.buttons & mask) != 0;
     if (pressed) {
-      // Highest active layer defining PRESS or RELEASE for this button wins.
       for (int l = MAX_LAYERS - 1; l >= 0; --l) {
         if ((layerMask_ & (1u << l)) == 0) continue;
-        int32_t pIdx = findHook(static_cast<uint8_t>(l), Trigger::PRESS, btn);
-        int32_t rIdx = findHook(static_cast<uint8_t>(l), Trigger::RELEASE, btn);
-        if (pIdx >= 0 || rIdx >= 0) {
-          originLayer_[btn] = static_cast<uint8_t>(l);
-          if (pIdx >= 0) triggerHook(static_cast<uint16_t>(pIdx));
-          break;
+        int32_t pIdx = findHook(l, Trigger::PRESS, btn);
+        int32_t rIdx = findHook(l, Trigger::RELEASE, btn);
+        int32_t hIdx = findHook(l, Trigger::HOLD, btn);
+        if (pIdx < 0 && rIdx < 0 && hIdx < 0) continue;
+
+        originLayer_[btn] = static_cast<uint8_t>(l);
+        if (pIdx >= 0) triggerHook(pIdx);
+        if (hIdx >= 0) {
+          pressedAtMs_[btn] = nowMs;
+          holdPendingMask_ |= mask;
         }
+        break;
       }
     } else {
+      holdPendingMask_ &= ~mask;
       uint8_t orig = originLayer_[btn];
       if (orig != ORIGIN_NONE) {
         int32_t rIdx = findHook(orig, Trigger::RELEASE, btn);
-        if (rIdx >= 0) triggerHook(static_cast<uint16_t>(rIdx));
+        if (rIdx >= 0) triggerHook(rIdx);
         originLayer_[btn] = ORIGIN_NONE;
       }
     }
@@ -566,6 +573,8 @@ void Engine::drainTxQueue() {
 void Engine::tick(uint32_t dtMs, uint32_t nowMs) {
   if (hasReceived_ && !deadmanFired_ && (nowMs - lastRxMs_ > DEADMAN_TIMEOUT_MS)) {
     deadmanFired_ = true;
+    handleHolds(nowMs);
+    handleLayerChanges();
     layerMask_ = 1;
     memset(originLayer_, ORIGIN_NONE, sizeof(originLayer_));
     prevInput_.buttons = 0;
@@ -585,7 +594,8 @@ void Engine::tick(uint32_t dtMs, uint32_t nowMs) {
 
     st.waitMs = (st.waitMs > dtMs) ? (st.waitMs - dtMs) : 0u;
 
-    if (def.trigger == Trigger::PERIODIC && !st.active && def.triggerArg > 0) {
+    const bool layerOn = (layerMask_ & (1u << def.layer)) != 0;
+    if (def.trigger == Trigger::PERIODIC && layerOn && !st.active && def.triggerArg > 0) {
       if (static_cast<int32_t>(nowMs - st.nextRunMs) >= 0) {
         st.active = 1;
         st.pc = 0;
@@ -666,6 +676,36 @@ int32_t Engine::readInputSrc(InputSrc src) const {
     case InputSrc::BTN_MASK: return static_cast<int32_t>(prevInput_.buttons);
   }
   return 0;
+}
+
+void Engine::handleHolds(uint32_t nowMs) {
+  for (uint8_t btn = 0; btn < NUM_BUTTONS; ++btn) {
+    const uint32_t mask = 1u << btn;
+    if ((holdPendingMask_ & mask) == 0) continue;
+
+    const int32_t idx = findHook(originLayer_[btn], Trigger::HOLD, btn);
+    if (idx < 0) continue;
+
+    uint32_t holdMs = layout_.hooks[idx].holdTime * 10u;
+    if (holdMs == 0) holdMs = 500;
+
+    if (nowMs - pressedAtMs_[btn] >= holdMs) {
+      triggerHook(idx);
+      holdPendingMask_ &= ~mask;  // fire once per press
+    }
+  }
+}
+
+void Engine::handleLayerChanges() {
+  const uint8_t changed = layerMask_ ^ lastLayerMask_;
+  lastLayerMask_ = layerMask_;
+
+  for (uint8_t l = 0; l < MAX_LAYERS; ++l) {
+    if ((changed & (1u << l)) == 0) continue;
+    const bool entered = (layerMask_ & (1u << l)) != 0;
+    const int32_t idx = findHook(l, entered ? Trigger::LAYER_ENTER : Trigger::LAYER_EXIT, 0);
+    if (idx >= 0) triggerHook(idx);
+  }
 }
 
 }  // namespace daktyl
