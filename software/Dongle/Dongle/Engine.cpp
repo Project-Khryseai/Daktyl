@@ -68,6 +68,9 @@ bool Engine::validateLayout(const Layout& l) const {
         if (s.flags == 1 && s.b >= MAX_REGS) return false;
         break;
       case Op::SKIP_IF_NOT:
+        if (s.a >= MAX_REGS) return false;
+        if ((s.flags & FLAG_VAR_VAL) && s.val >= MAX_REGS) return false;
+        break;
       case Op::REG_LOG:
         if (s.a >= MAX_REGS) return false;
         break;
@@ -107,7 +110,7 @@ bool Engine::validateLayout(const Layout& l) const {
   return true;
 }
 
-void Engine::resetRuntime(uint32_t nowMs) {
+void Engine::resetRuntime(uint32_t now_ms) {
   if (hal_.hidReleaseAll) hal_.hidReleaseAll();
   txQueue_.clear();
   memset(hookStates_, 0, sizeof(hookStates_));
@@ -121,15 +124,15 @@ void Engine::resetRuntime(uint32_t nowMs) {
   for (uint16_t i = 0; i < layout_.hookCount; ++i) {
     const HookDef& def = layout_.hooks[i];
     if (def.trigger == Trigger::PERIODIC && def.triggerArg > 0) {
-      hookStates_[i].nextRunMs = nowMs + def.triggerArg;
+      hookStates_[i].nextRunMs = now_ms + def.triggerArg;
     }
   }
 }
 
-bool Engine::loadLayout(const Layout& layout, uint32_t nowMs) {
+bool Engine::loadLayout(const Layout& layout, uint32_t now_ms) {
   if (!validateLayout(layout)) return false;
   layout_ = layout;
-  resetRuntime(nowMs);
+  resetRuntime(now_ms);
   return true;
 }
 
@@ -172,14 +175,14 @@ void Engine::triggerHook(uint16_t idx) {
   st.waitMs = 0;
 }
 
-void Engine::ingestSnapshot(const InputSnapshot& snap, uint32_t nowMs) {
+void Engine::ingestSnapshot(const InputSnapshot& snap, uint32_t now_ms) {
   if (hasReceived_ && !deadmanFired_ && static_cast<int32_t>(snap.seq - prevInput_.seq) <= 0) {
     return;  // stale / out-of-order packet
   }
 
   hasReceived_ = true;
   deadmanFired_ = false;
-  lastRxMs_ = nowMs;
+  lastRxMs_ = now_ms;
 
   uint32_t changed = prevInput_.buttons ^ snap.buttons;
   for (uint8_t btn = 0; btn < NUM_BUTTONS && changed != 0; ++btn) {
@@ -199,7 +202,7 @@ void Engine::ingestSnapshot(const InputSnapshot& snap, uint32_t nowMs) {
         originLayer_[btn] = static_cast<uint8_t>(l);
         if (pIdx >= 0) triggerHook(pIdx);
         if (hIdx >= 0) {
-          pressedAtMs_[btn] = nowMs;
+          pressedAtMs_[btn] = now_ms;
           holdPendingMask_ |= mask;
         }
         break;
@@ -242,9 +245,9 @@ void Engine::ingestSnapshot(const InputSnapshot& snap, uint32_t nowMs) {
     padDx_ = padDy_ = 0;
   }
 
-  if (f0 && !pf0) lastTpDownMs_[0] = nowMs;
-  if (f1 && !pf1) lastTpDownMs_[1] = nowMs;
-  if (!f0 && pf0 && (nowMs - lastTpDownMs_[0]) < 250u) {
+  if (f0 && !pf0) lastTpDownMs_[0] = now_ms;
+  if (f1 && !pf1) lastTpDownMs_[1] = now_ms;
+  if (!f0 && pf0 && (now_ms - lastTpDownMs_[0]) < 250u) {
     fireLayerTrigger(pf1 ? Trigger::PAD_TAP_2 : Trigger::PAD_TAP, 0);
   }
   if (snap.tpFlags != lastTpFlags_ || padDx_ != 0 || padDy_ != 0) {
@@ -284,13 +287,16 @@ uint16_t Engine::clampPc(uint32_t pc, uint16_t stepCount) {
 }
 
 bool Engine::evalCmp(const Step& s) const {
-  if (!isRegValid(static_cast<uint8_t>(s.a))) return false;  // fail closed
-  int32_t r = regs_[s.a];
-  int32_t v = s.val;
-  uint32_t ur = static_cast<uint32_t>(r);
-  uint32_t uv = static_cast<uint32_t>(v);
+  if (!isRegValid(static_cast<uint8_t>(s.a))) return false;
+  const bool rhsIsVar = (s.flags & FLAG_VAR_VAL) != 0;
+  if (rhsIsVar && !isRegValid(static_cast<uint8_t>(s.val))) return false;
 
-  switch (static_cast<CmpOp>(s.flags)) {
+  const int32_t r = regs_[s.a];
+  const int32_t v = value(rhsIsVar, s.val);
+  const uint32_t ur = static_cast<uint32_t>(r);
+  const uint32_t uv = static_cast<uint32_t>(v);
+
+  switch (static_cast<CmpOp>(s.flags & 0x07u)) {
     case CmpOp::EQ: return r == v;
     case CmpOp::NE: return r != v;
     case CmpOp::GT: return r > v;
@@ -315,17 +321,20 @@ bool Engine::enqueueOutput(const Step& s) {
     out.val = (s.a < MAX_REGS) ? regs_[s.a] : 0;
   }
   if (s.op == Op::HID_MOUSE_MOVE || s.op == Op::HID_MOUSE_SCROLL) {
-    if (s.flags == 1) {
-      out.flags = 0;  // snapshot register values into b/c as int16
-      out.b = static_cast<uint16_t>(static_cast<int16_t>(regs_[s.b]));
-      out.c = static_cast<uint16_t>(static_cast<int16_t>(regs_[s.c]));
-    }
+    out.flags = 0;
+    out.b = static_cast<uint16_t>(static_cast<int16_t>(value((s.flags & FLAG_VAR_B) != 0 || s.flags == 1, static_cast<int16_t>(s.b))));
+    out.c = static_cast<uint16_t>(static_cast<int16_t>(value((s.flags & FLAG_VAR_C) != 0 || s.flags == 1, static_cast<int16_t>(s.c))));
   } else if (s.op == Op::HMI_LED) {
-    if ((s.a >> 8) == 1) {
-      out.a = static_cast<uint16_t>(regs_[s.a & 0xFFu] & 0xFF);
-      out.b = static_cast<uint16_t>(regs_[s.b] & 0xFF);
-      out.c = static_cast<uint16_t>(regs_[s.c] & 0xFF);
-    }
+    const bool legacyReg = (s.a >> 8) == 1;
+    const uint16_t rawA = legacyReg ? (s.a & 0xFFu) : s.a;
+    out.flags = 0;
+    out.a = static_cast<uint16_t>(value((s.flags & FLAG_VAR_A) != 0 || legacyReg, rawA) & 0xFF);
+    out.b = static_cast<uint16_t>(value((s.flags & FLAG_VAR_B) != 0 || legacyReg, s.b) & 0xFF);
+    out.c = static_cast<uint16_t>(value((s.flags & FLAG_VAR_C) != 0 || legacyReg, s.c) & 0xFF);
+  } else if (s.op == Op::HMI_BEEP) {
+    out.flags = 0;
+    out.a = static_cast<uint16_t>(value((s.flags & FLAG_VAR_A) != 0, s.a));
+    out.val = value((s.flags & FLAG_VAR_VAL) != 0, s.val);
   }
   return txQueue_.push(out);
 }
@@ -357,12 +366,37 @@ void Engine::execInline(uint16_t /*hookIdx*/, const HookDef& def, const Step& s)
       break;
 
     case Op::GPIO_MODE:
-      if (hal_.gpioMode) hal_.gpioMode(static_cast<uint8_t>(s.a), s.val);
-      break;
-
+      {
+        const uint8_t pin = static_cast<uint8_t>(value((s.flags & FLAG_VAR_A) != 0, s.a));
+        const int32_t mode = value((s.flags & FLAG_VAR_VAL) != 0, s.val);
+        if (hal_.gpioMode) hal_.gpioMode(pin, mode);
+        break;
+      }
     case Op::GPIO_SET:
-      if (hal_.gpioSet) hal_.gpioSet(static_cast<uint8_t>(s.a), s.val != 0);
-      break;
+      {
+        const uint8_t pin = static_cast<uint8_t>(value((s.flags & FLAG_VAR_A) != 0, s.a));
+        const int32_t lvl = value((s.flags & FLAG_VAR_VAL) != 0, s.val);
+        if (hal_.gpioSet) hal_.gpioSet(pin, lvl != 0);
+        break;
+      }
+    case Op::REG_SET:
+      {
+        const bool rhsIsVar = (s.flags & FLAG_VAR_VAL) != 0 || s.flags == 1;
+        const int32_t v = value(rhsIsVar, rhsIsVar ? s.b : s.val);
+        setReg(s.a, v, rhsIsVar ? isRegValid(static_cast<uint8_t>(s.b)) : true);
+        break;
+      }
+    case Op::REG_CLAMP:
+      {
+        if (!isRegValid(static_cast<uint8_t>(s.a))) break;
+        int32_t v = regs_[s.a];
+        const int32_t lo = value((s.flags & FLAG_VAR_B) != 0, static_cast<int16_t>(s.b));
+        const int32_t hi = value((s.flags & FLAG_VAR_C) != 0, static_cast<int16_t>(s.c));
+        if (v < lo) v = lo;
+        if (v > hi) v = hi;
+        setReg(s.a, v, true);
+        break;
+      }
 
     case Op::GPIO_READ:
       if (hal_.gpioRead) {
@@ -407,14 +441,6 @@ void Engine::execInline(uint16_t /*hookIdx*/, const HookDef& def, const Step& s)
         setReg(s.b, v, v >= 0);
         break;
       }
-
-    case Op::REG_SET:
-      if (s.flags == 1) {
-        setReg(s.a, regs_[s.b], isRegValid(static_cast<uint8_t>(s.b)));
-      } else {
-        setReg(s.a, s.val, true);
-      }
-      break;
 
     case Op::REG_AND:
     case Op::REG_OR:
@@ -470,18 +496,6 @@ void Engine::execInline(uint16_t /*hookIdx*/, const HookDef& def, const Step& s)
           default: break;
         }
         setReg(s.a, res, true);
-        break;
-      }
-
-    case Op::REG_CLAMP:
-      {
-        if (!isRegValid(static_cast<uint8_t>(s.a))) break;
-        int32_t v = regs_[s.a];
-        int32_t lo = static_cast<int16_t>(s.b);
-        int32_t hi = static_cast<int16_t>(s.c);
-        if (v < lo) v = lo;
-        if (v > hi) v = hi;
-        setReg(s.a, v, true);
         break;
       }
 
@@ -570,10 +584,10 @@ void Engine::drainTxQueue() {
   }
 }
 
-void Engine::tick(uint32_t dtMs, uint32_t nowMs) {
-  if (hasReceived_ && !deadmanFired_ && (nowMs - lastRxMs_ > DEADMAN_TIMEOUT_MS)) {
+void Engine::tick(uint32_t dtMs, uint32_t now_ms) {
+  if (hasReceived_ && !deadmanFired_ && (now_ms - lastRxMs_ > DEADMAN_TIMEOUT_MS)) {
     deadmanFired_ = true;
-    handleHolds(nowMs);
+    handleHolds(now_ms);
     handleLayerChanges();
     layerMask_ = 1;
     memset(originLayer_, ORIGIN_NONE, sizeof(originLayer_));
@@ -588,6 +602,11 @@ void Engine::tick(uint32_t dtMs, uint32_t nowMs) {
     if (hal_.safeOutputs) hal_.safeOutputs();
   }
 
+
+  if (hasReceived_ && !deadmanFired_) {
+    handleHolds(now_ms);
+  }
+
   for (uint16_t h = 0; h < layout_.hookCount; ++h) {
     const HookDef& def = layout_.hooks[h];
     HookState& st = hookStates_[h];
@@ -596,11 +615,11 @@ void Engine::tick(uint32_t dtMs, uint32_t nowMs) {
 
     const bool layerOn = (layerMask_ & (1u << def.layer)) != 0;
     if (def.trigger == Trigger::PERIODIC && layerOn && !st.active && def.triggerArg > 0) {
-      if (static_cast<int32_t>(nowMs - st.nextRunMs) >= 0) {
+      if (static_cast<int32_t>(now_ms - st.nextRunMs) >= 0) {
         st.active = 1;
         st.pc = 0;
         st.waitMs = 0;
-        st.nextRunMs = nowMs + def.triggerArg;
+        st.nextRunMs = now_ms + def.triggerArg;
       }
     }
 
@@ -614,7 +633,8 @@ void Engine::tick(uint32_t dtMs, uint32_t nowMs) {
       const Step& s = layout_.steps[def.stepOffset + st.pc];
 
       if (s.op == Op::WAIT_MS) {
-        st.waitMs = (s.val > 0) ? static_cast<uint32_t>(s.val) : 0u;
+        const int32_t ms = value((s.flags & FLAG_VAR_VAL) != 0, s.val);
+        st.waitMs = (ms > 0) ? static_cast<uint32_t>(ms) : 0u;
         st.pc++;
         if (st.waitMs > 0) break;
         continue;
@@ -678,7 +698,7 @@ int32_t Engine::readInputSrc(InputSrc src) const {
   return 0;
 }
 
-void Engine::handleHolds(uint32_t nowMs) {
+void Engine::handleHolds(uint32_t now_ms) {
   for (uint8_t btn = 0; btn < NUM_BUTTONS; ++btn) {
     const uint32_t mask = 1u << btn;
     if ((holdPendingMask_ & mask) == 0) continue;
@@ -689,7 +709,7 @@ void Engine::handleHolds(uint32_t nowMs) {
     uint32_t holdMs = layout_.hooks[idx].holdTime * 10u;
     if (holdMs == 0) holdMs = 500;
 
-    if (nowMs - pressedAtMs_[btn] >= holdMs) {
+    if (now_ms - pressedAtMs_[btn] >= holdMs) {
       triggerHook(idx);
       holdPendingMask_ &= ~mask;  // fire once per press
     }
@@ -706,6 +726,10 @@ void Engine::handleLayerChanges() {
     const int32_t idx = findHook(l, entered ? Trigger::LAYER_ENTER : Trigger::LAYER_EXIT, 0);
     if (idx >= 0) triggerHook(idx);
   }
+}
+
+int32_t Engine::value(bool isVar, int32_t raw) const {
+  return isVar ? regs_[raw & 0x0F] : raw;  // raw is a number or a register index
 }
 
 }  // namespace daktyl

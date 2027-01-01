@@ -259,8 +259,8 @@ void Input::pollJoystick(uint32_t now_ms) {
 
   _joy.x_mv = readAvgMv(_pin_joy_x, JOY_SAMPLES);
   _joy.y_mv = readAvgMv(_pin_joy_y, JOY_SAMPLES);
-  _joy.x = normalizeAxis(_joy.x_mv, _joy_center_x);
-  _joy.y = normalizeAxis(_joy.y_mv, _joy_center_y);
+  _joy.x = -1*normalizeAxis(_joy.x_mv, _joy_center_x);
+  _joy.y = -1*normalizeAxis(_joy.y_mv, _joy_center_y);
 }
 
 void Input::pollTrackpad(uint32_t now_ms) {

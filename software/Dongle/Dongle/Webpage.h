@@ -24,7 +24,7 @@ static const char kIndexHtml[] PROGMEM = R"DAKTYL_HTML(<!doctype html>
             --err: #ef4444;
         }
 
-        * {
+        *, *::before, *::after {
             box-sizing: border-box;
         }
 
@@ -166,11 +166,6 @@ static const char kIndexHtml[] PROGMEM = R"DAKTYL_HTML(<!doctype html>
             color: #fff;
         }
 
-        button.lock-on {
-            border-color: var(--warn);
-            color: var(--warn);
-        }
-
         button.mini {
             padding: 1px 6px;
             font-size: 11px;
@@ -251,6 +246,12 @@ static const char kIndexHtml[] PROGMEM = R"DAKTYL_HTML(<!doctype html>
             border-style: dashed;
         }
 
+        button.hk.has-code {
+            border-color: var(--acc);
+            color: var(--fg);
+            background: rgba(59, 130, 246, .14);
+        }
+
         button.hk.held,
         button.hk.live {
             border-color: var(--ok);
@@ -311,7 +312,7 @@ static const char kIndexHtml[] PROGMEM = R"DAKTYL_HTML(<!doctype html>
 
         .var-row {
             display: grid;
-            grid-template-columns: 36px minmax(0, 1fr) 64px 56px 30px 26px;
+            grid-template-columns: 36px minmax(0, 1fr) 64px 56px 26px;
             gap: 4px;
             align-items: center;
             padding: 3px;
@@ -322,11 +323,6 @@ static const char kIndexHtml[] PROGMEM = R"DAKTYL_HTML(<!doctype html>
         .var-row input {
             min-width: 0;
             width: 100%;
-        }
-
-        .var-row.locked {
-            border-color: #4b3f1d;
-            background: #1f1c14;
         }
 
         .var-live {
@@ -350,10 +346,6 @@ static const char kIndexHtml[] PROGMEM = R"DAKTYL_HTML(<!doctype html>
             justify-content: space-between;
             align-items: baseline;
             gap: 6px;
-        }
-
-        .lv-card.locked {
-            border-color: var(--warn);
         }
 
         .lv-name {
@@ -631,7 +623,6 @@ LED 0 180 255"></textarea>
                 <div class="title">
                     <span>Variables (R0..R15) <span id="freezeBadge" class="badge hidden">FROZEN</span></span>
                     <span style="display:inline-flex;gap:10px;align-items:center">
-                        <label class="chk"><input id="lockedOnly" type="checkbox">Locked only</label>
                         <label class="chk"><input id="freezeVars" type="checkbox">Freeze</label>
                     </span>
                 </div>
@@ -699,18 +690,20 @@ LED 0 180 255"></textarea>
         const PULSE_MS = 650, MAX_HOOK_LOG = 8;
         const IS_FILE = location.protocol === 'file:';
 
+        const VAR_A = 1 << 5, VAR_B = 1 << 6, VAR_C = 1 << 7, VAR_VAL = 1 << 3;
+
         const KW_HELP = [
             { c: 'HID', s: 'KEY_TAP <mod+key>', d: 'Tap key or combo (also accepts space, e.g. KEY_TAP LCTRL+C or LCTRL C). Keys: A..Z, 0..9, F1..F12, ENTER, ESC, TAB, SPACE, BKSP/BACKSPACE, DELETE, arrows' },
             { c: 'HID', s: 'KEY_DOWN <mod+key>', d: 'Hold modifier/key down. e.g. KEY_DOWN LSHIFT' },
             { c: 'HID', s: 'KEY_UP <mod+key>', d: 'Release modifier/key. e.g. KEY_UP LSHIFT' },
-            { c: 'HID', s: 'MOUSE_MOVE <dx> <dy>', d: 'Move cursor (both vars or both immediates). e.g. MOUSE_MOVE 10 0' },
-            { c: 'HID', s: 'MOUSE_SCROLL <w> [hw]', d: 'Scroll wheel (vars or immediates — do not mix). e.g. MOUSE_SCROLL -1 0' },
+            { c: 'HID', s: 'MOUSE_MOVE <dx> <dy>', d: 'Move cursor (vars or immediates, mixable). e.g. MOUSE_MOVE 10 0' },
+            { c: 'HID', s: 'MOUSE_SCROLL <w> [hw]', d: 'Scroll wheel (vars or immediates, mixable). e.g. MOUSE_SCROLL -1 0' },
             { c: 'HID', s: 'MOUSE_CLICK <LEFT|RIGHT|MIDDLE>', d: 'Click mouse button. e.g. MOUSE_CLICK LEFT' },
             { c: 'HID', s: 'MOUSE_DOWN <LEFT|RIGHT|MIDDLE>', d: 'Hold mouse button. e.g. MOUSE_DOWN LEFT' },
             { c: 'HID', s: 'MOUSE_UP <LEFT|RIGHT|MIDDLE>', d: 'Release mouse button. e.g. MOUSE_UP LEFT' },
             { c: 'HID', s: 'MEDIA <media_key>', d: 'Consumer key (PLAY_PAUSE, NEXT, PREV, STOP, MUTE, VOL_UP, VOL_DOWN)' },
 
-            { c: 'Flow', s: 'DELAY <ms>', d: 'Wait <ms> milliseconds (aliases: WAIT_MS, SLEEP, WAIT). e.g. DELAY 40' },
+            { c: 'Flow', s: 'DELAY <ms>', d: 'Wait <ms> milliseconds (var or int; aliases: WAIT_MS, SLEEP, WAIT). e.g. DELAY 40' },
             { c: 'Flow', s: 'SHIFT_ON <layer>', d: 'Enable named shift layer (L1..L7). Alias: LAYER_SET' },
             { c: 'Flow', s: 'SHIFT_OFF <layer>', d: 'Disable named shift layer (L1..L7). Alias: LAYER_CLEAR' },
             { c: 'Flow', s: 'SHIFT_TOGGLE <layer>', d: 'Toggle named shift layer (L1..L7). Alias: LAYER_TOGGLE' },
@@ -727,13 +720,13 @@ LED 0 180 255"></textarea>
             { c: 'Vars', s: 'READ_INPUT <var> <SRC>', d: 'Read HMI input into <var>. Alias: REG_READ_INPUT. e.g. READ_INPUT dx ENC_D' },
             { c: 'Vars', s: 'SET <var> = <val|var>', d: 'Assign int32 literal or another var. Alias: REG_SET. e.g. SET RED = 50' },
             { c: 'Vars', s: 'CALC <var> = <var> <op> <val|var>', d: 'In-place op on <var> (+ - * / % & | ^ << >>). e.g. CALC RED = RED + 10' },
-            { c: 'Vars', s: 'CLAMP <var> <min> <max>', d: 'Limit <var> to [<min>, <max>]. Alias: REG_CLAMP' },
+            { c: 'Vars', s: 'CLAMP <var> <min> <max>', d: 'Limit <var> to [<min>, <max>] (vars or ints). Alias: REG_CLAMP' },
             { c: 'Vars', s: 'MAP <var> = <var> <inLo> <inHi> <outLo> <outHi>', d: 'Rescale a value from one range to another (integers, no clamping)' },
 
-            { c: 'IO', s: 'LED <r> <g> <b>', d: 'Set HMI user RGB2 (all 3 vars, or all 3 immediates 0..255 — do not mix)' },
-            { c: 'IO', s: 'BEEP <freqHz> <ms>', d: 'Play piezo tone on HMI. Alias: HMI_BEEP. e.g. BEEP 1200 40' },
+            { c: 'IO', s: 'LED <r> <g> <b>', d: 'Set HMI user RGB2 (vars or ints 0..255, mixable)' },
+            { c: 'IO', s: 'BEEP <freqHz> <ms>', d: 'Play piezo tone on HMI (vars or ints). Alias: HMI_BEEP. e.g. BEEP 1200 40' },
             { c: 'IO', s: 'GPIO_MODE <pin> <mode>', d: 'Pin mode: 1=IN 3=OUT 5=IN_PULLUP 9=IN_PULLDOWN' },
-            { c: 'IO', s: 'GPIO_SET <pin> <0|1>', d: 'Drive allowed dongle GPIO pin. e.g. GPIO_SET 6 1' },
+            { c: 'IO', s: 'GPIO_SET <pin> <0|1>', d: 'Drive allowed dongle GPIO pin (vars or ints). e.g. GPIO_SET 6 1' },
             { c: 'IO', s: 'GPIO_READ <pin> <var>', d: 'Read allowed dongle GPIO pin into <var>' },
             { c: 'IO', s: 'I2C_READ_REG <addr> <reg> <var> <len> [USE_REG] [BE] [SEXT]', d: 'Read I2C register into <var>' },
             { c: 'IO', s: 'I2C_WRITE_REG <addr> <reg> <var> <len> [BE]', d: 'Write <var> (1..4 B) to I2C register' },
@@ -865,7 +858,7 @@ LED 0 180 255"></textarea>
                 else if ((m = t.match(/^RGB\s+(\d+)\s+(\d+)\s+(\d+)/i))) s.rgb = [+m[1], +m[2], +m[3]];
                 else if ((m = t.match(/^SHIFT\s+(\S+)/i))) tryAddLayer(m[1]);
                 else if ((m = t.match(/^BLOB\s+(.+)/i))) s.blobHex = (s.blobHex ? s.blobHex + ' ' : '') + m[1].trim();
-                else if ((m = t.match(/^VAR\s+(\w+)\s*=\s*(.+)/i))) { if (s.vars.length < MAX_VARS) s.vars.push({ name: m[1], init: 0, locked: false }); }
+                else if ((m = t.match(/^VAR\s+(\w+)\s*=\s*(.+)/i))) { if (s.vars.length < MAX_VARS) s.vars.push({ name: m[1], init: 0 }); }
                 else s.extras.push(raw);
             }
             for (const map of [s.blocks]) {
@@ -909,12 +902,23 @@ LED 0 180 255"></textarea>
             const txt = $('codeBox').value;
             const k = blockKey(curLayer, curTrig, curHook);
             state.blocks[k] = txt;
+            syncHookCodeHighlights();
             state.suppress[k] = $('suppressChk').checked;
             if (needsMs(curHook)) {
                 state.params[k] = Math.max(1, parseInt($('paramMs').value, 10) || (curHook.startsWith('PERIODIC:') ? 20 : 500));
             }
             if ($('blobHex')) state.blobHex = $('blobHex').value;
             localCache[curSlot] = serializeObj(state);
+        }
+
+        function syncHookCodeHighlights() {
+            document.querySelectorAll('button.hk').forEach(el => {
+                const t = el.dataset.trig;
+                const h = el.dataset.hook;
+                if (!t || !h) return;
+                const body = state.blocks[blockKey(curLayer, t, h)] || '';
+                el.classList.toggle('has-code', body.trim().length > 0);
+            });
         }
 
         function renderSyntax(el, str) {
@@ -1007,6 +1011,7 @@ LED 0 180 255"></textarea>
                 row.append(lbl, badges, val);
                 box.appendChild(row);
             }
+            syncHookCodeHighlights();
         }
 
         function fireHook(trig, hook, detail = '', log = true) {
@@ -1184,21 +1189,20 @@ LED 0 180 255"></textarea>
             box.innerHTML = '';
             const src = $('freezeVars').checked ? frozenUsr : liveUsr;
             $('freezeBadge').classList.toggle('hidden', !$('freezeVars').checked);
-            const onlyLocked = $('lockedOnly').checked;
-            const items = state.vars.map((v, i) => ({ v, i })).filter(x => !onlyLocked || x.v.locked);
+            const items = state.vars.map((v, i) => ({ v, i }));
             if (!items.length) {
                 const empty = document.createElement('div');
                 empty.className = 'status';
-                empty.textContent = onlyLocked ? 'No locked variables yet — click lock below.' : 'No variables defined yet.';
+                empty.textContent = 'No variables defined yet.';
                 box.appendChild(empty);
                 return;
             }
             for (const { v, i } of items) {
                 const card = document.createElement('div');
-                card.className = 'lv-card' + (v.locked ? ' locked' : '');
+                card.className = 'lv-card';
                 const nm = document.createElement('span');
                 nm.className = 'lv-name';
-                nm.textContent = `${v.locked ? '🔒 ' : ''}${v.name || `r${i}`} (R${i})`;
+                nm.textContent = `${v.name || ('r' + i)} (R${i})`;
                 const val = document.createElement('span');
                 val.className = 'lv-val';
                 val.textContent = src[i] != null ? Number(src[i]).toFixed(0) : (v.init || '0');
@@ -1215,14 +1219,14 @@ LED 0 180 255"></textarea>
             g.innerHTML = '';
             state.vars.forEach((v, i) => {
                 const row = document.createElement('div');
-                row.className = 'var-row' + (v.locked ? ' locked' : '');
+                row.className = 'var-row';
 
                 const tag = document.createElement('span');
                 tag.textContent = `R${i}`;
                 tag.style.color = 'var(--muted)';
 
                 const nm = document.createElement('input');
-                nm.type = 'text'; nm.value = v.name; nm.placeholder = 'name'; nm.disabled = !!v.locked;
+                nm.type = 'text'; nm.value = v.name; nm.placeholder = 'name';
                 nm.oninput = () => {
                     v.name = nm.value.replace(/[^a-zA-Z0-9_]/g, '');
                     renderLiveVars();
@@ -1237,17 +1241,11 @@ LED 0 180 255"></textarea>
                 const lv = document.createElement('span');
                 lv.className = 'var-live'; lv.id = `vl_${i}`;
 
-                const lk = document.createElement('button');
-                lk.textContent = v.locked ? '🔒' : '🔓';
-                lk.className = v.locked ? 'lock-on' : '';
-                lk.title = v.locked ? 'Unlock editing & unpin' : 'Lock editing & pin to Live Preview';
-                lk.onclick = () => { v.locked = !v.locked; renderVars(); };
-
                 const del = document.createElement('button');
-                del.textContent = '×'; del.title = 'Remove'; del.disabled = !!v.locked;
+                del.textContent = '×'; del.title = 'Remove';
                 del.onclick = () => { state.vars.splice(i, 1); renderVars(); refreshPreview(); };
 
-                row.append(tag, nm, ini, lv, lk, del);
+                row.append(tag, nm, ini, lv, del);
                 g.appendChild(row);
             });
             $('addVarBtn').disabled = state.vars.length >= MAX_VARS;
@@ -1408,7 +1406,7 @@ LED 0 180 255"></textarea>
         $('clearHookLogBtn').onclick = () => { hookLog.length = 0; $('hookLog').textContent = '(cleared)'; };
 
         $('trigSel').onchange = () => {
-            const prev = curTrig, v = $('trigSel').value;
+            const v = $('trigSel').value;
             saveEditorToState();
             curTrig = v;
             renderLayers(); renderTrigs(); renderHooks(); loadEditor();
@@ -1431,6 +1429,7 @@ LED 0 180 255"></textarea>
                 setStatus(`Deleted periodic "${nm}" from ${curLayer}.`);
             } else {
                 $('codeBox').value = '';
+                syncHookCodeHighlights();
                 saveEditorToState();
                 refreshPreview();
             }
@@ -1441,10 +1440,9 @@ LED 0 180 255"></textarea>
         };
         $('helpFilter').oninput = renderHelpList;
         $('freezeVars').onchange = () => { if ($('freezeVars').checked) frozenUsr = [...liveUsr]; renderLiveVars(); };
-        $('lockedOnly').onchange = renderLiveVars;
         $('addVarBtn').onclick = () => {
             if (state.vars.length >= MAX_VARS) return;
-            state.vars.push({ name: `var_${state.vars.length}`, init: '0', locked: false });
+            state.vars.push({ name: `var_${state.vars.length}`, init: '0' });
             renderVars(); refreshPreview();
         };
         $('showPhys').onchange = () => $('physPanel').classList.toggle('hidden', !$('showPhys').checked);
@@ -1671,9 +1669,16 @@ LED 0 180 255"></textarea>
                 if (!isNumTok(tok)) throw new Error(`${ctx}: expected integer literal, got "${tok ?? ''}"`);
                 return parseNum(tok);
             };
+            const argVal = (tok, bit, flagsBox, label) => {
+                if (tok == null) throw new Error(`${label}: missing operand`);
+                const r = vIdx(tok);
+                if (r >= 0) { flagsBox.f |= bit; return r; }
+                if (isNumTok(tok)) return parseNum(tok);
+                throw new Error(`${label}: expected var or integer, got "${tok}"`);
+            };
             const findInSrc = (...toks) => toks.find(x => x != null && IN_SRC[String(x).toUpperCase()] != null);
             const lines = rawText.split(/\r?\n/).map(l => l.split('#')[0].trim()).filter(Boolean);
-            const expand = list => {                    // unrolls REPEAT blocks
+            const expand = list => {
                 const out = [];
                 for (let i = 0; i < list.length; i++) {
                     const m = list[i].match(/^REPEAT\s+(\d+)$/i);
@@ -1701,12 +1706,18 @@ LED 0 180 255"></textarea>
                 else if (cmd === 'SUPPRESS' || cmd === 'UNSUPPRESS') {
                     steps.push(parseSuppressDirective(cmd, t.slice(1), line));
                 }
-                else if (cmd === 'DELAY' || cmd === 'WAIT' || cmd === 'SLEEP' || cmd === 'WAIT_MS') s(OP.WAIT_MS, 0, 0, 0, 0, parseImm(t[1], cmd));
+                else if (cmd === 'DELAY' || cmd === 'WAIT' || cmd === 'SLEEP' || cmd === 'WAIT_MS') {
+                    const fb = { f: 0 };
+                    const ms = argVal(t[1], VAR_VAL, fb, cmd);
+                    s(OP.WAIT_MS, fb.f, 0, 0, 0, ms);
+                }
                 else if (cmd === 'IF') {
                     const m = line.match(/^IF\s+(\w+)\s*(==|!=|>=|<=|>|<|EQ|NE|GTE|LTE|GT|LT|BIT_SET|BIT_CLR)\s*(\S+)$/i);
-                    if (!m) throw new Error('Use: IF <var> <cmp> <number>');
+                    if (!m) throw new Error('Use: IF <var> <cmp> <number|var>');
                     const r = vIdx(m[1]); if (r < 0) throw new Error('Unknown var: ' + m[1]);
-                    s(OP.SKIP_IF_NOT, CMP[m[2].toUpperCase()], r, 0, 0, parseImm(m[3], 'IF'));
+                    const fb = { f: CMP[m[2].toUpperCase()] };
+                    const rhs = argVal(m[3], VAR_VAL, fb, 'IF');
+                    s(OP.SKIP_IF_NOT, fb.f, r, 0, 0, rhs);
                     steps[steps.length - 1]._if = true;
                     openIfs++;
                 }
@@ -1725,50 +1736,33 @@ LED 0 180 255"></textarea>
                 else if (cmd === 'KEY_UP' || cmd === 'HID_KEY_UP') s(OP.HID_KEY_UP, 0, parseKeyCombo(t.slice(1).join('+')));
                 else if (cmd === 'KEY_TAP' || cmd === 'HID_KEY_TAP') s(OP.HID_KEY_TAP, 0, parseKeyCombo(t.slice(1).join('+')));
                 else if (cmd === 'MOUSE_MOVE' || cmd === 'HID_MOUSE_MOVE') {
-                    if (t[1] == null || t[2] == null) throw new Error('MOUSE_MOVE needs <dx> <dy>');
-                    const rx = vIdx(t[1]), ry = vIdx(t[2]);
-                    if (rx >= 0 && ry >= 0) s(OP.HID_MOUSE_MOVE, 1, 0, rx, ry);
-                    else if (isNumTok(t[1]) && isNumTok(t[2])) s(OP.HID_MOUSE_MOVE, 0, 0, parseNum(t[1]) & 0xFFFF, parseNum(t[2]) & 0xFFFF);
-                    else {
-                        const srcHit = findInSrc(t[1], t[2]);
-                        if (srcHit) throw new Error(`MOUSE_MOVE takes vars or integers, not input source "${srcHit}" — use READ_INPUT <var> ${String(srcHit).toUpperCase()} first`);
-                        throw new Error('MOUSE_MOVE requires both args to be vars or both integers (do not mix)');
-                    }
+                    const fb = { f: 0 };
+                    const dx = argVal(t[1], VAR_B, fb, 'MOUSE_MOVE');
+                    const dy = argVal(t[2], VAR_C, fb, 'MOUSE_MOVE');
+                    s(OP.HID_MOUSE_MOVE, fb.f, 0, dx & 0xFFFF, dy & 0xFFFF);
                 }
                 else if (cmd === 'MOUSE_SCROLL' || cmd === 'HID_MOUSE_SCROLL') {
-                    if (t[1] == null) throw new Error('MOUSE_SCROLL needs <w> [hw]');
-                    const rw = vIdx(t[1]), hasH = t[2] != null, rh = hasH ? vIdx(t[2]) : -1;
-                    if (rw >= 0 && (!hasH || rh >= 0)) s(OP.HID_MOUSE_SCROLL, 1, 0, rw, rh >= 0 ? rh : 0);
-                    else if (isNumTok(t[1]) && (!hasH || isNumTok(t[2]))) s(OP.HID_MOUSE_SCROLL, 0, 0, parseNum(t[1]) & 0xFFFF, (hasH ? parseNum(t[2]) : 0) & 0xFFFF);
-                    else {
-                        const srcHit = findInSrc(t[1], t[2]);
-                        if (srcHit) throw new Error(`MOUSE_SCROLL takes vars or integers, not input source "${srcHit}" — use READ_INPUT <var> ${String(srcHit).toUpperCase()} first`);
-                        throw new Error('MOUSE_SCROLL requires vars or integers (do not mix)');
-                    }
+                    const fb = { f: 0 };
+                    const w = argVal(t[1], VAR_B, fb, 'MOUSE_SCROLL');
+                    const hw = t[2] != null ? argVal(t[2], VAR_C, fb, 'MOUSE_SCROLL') : 0;
+                    s(OP.HID_MOUSE_SCROLL, fb.f, 0, w & 0xFFFF, hw & 0xFFFF);
                 }
                 else if (cmd === 'MOUSE_DOWN' || cmd === 'HID_MOUSE_DOWN') s(OP.HID_MOUSE_DOWN, 0, MOUSE_BTN[(t[1] || '').toUpperCase()] || parseNum(t[1]));
                 else if (cmd === 'MOUSE_UP' || cmd === 'HID_MOUSE_UP') s(OP.HID_MOUSE_UP, 0, MOUSE_BTN[(t[1] || '').toUpperCase()] || parseNum(t[1]));
                 else if (cmd === 'MOUSE_CLICK' || cmd === 'HID_MOUSE_CLICK') s(OP.HID_MOUSE_CLICK, 0, MOUSE_BTN[(t[1] || '').toUpperCase()] || parseNum(t[1]));
                 else if (cmd === 'MEDIA' || cmd === 'HID_MEDIA') s(OP.HID_MEDIA, 0, MEDIA[(t[1] || '').toUpperCase()] || parseNum(t[1]));
                 else if (cmd === 'LED') {
-                    if (t[1] == null || t[2] == null || t[3] == null) throw new Error('LED needs <r> <g> <b>');
-                    const rr = vIdx(t[1]), rg = vIdx(t[2]), rb = vIdx(t[3]);
-                    if (rr >= 0 && rg >= 0 && rb >= 0) s(OP.HMI_LED, 2, (1 << 8) | rr, rg, rb);
-                    else if (isNumTok(t[1]) && isNumTok(t[2]) && isNumTok(t[3])) {
-                        const r = parseNum(t[1]), g = parseNum(t[2]), b = parseNum(t[3]);
-                        if (r < 0 || r > 255 || g < 0 || g > 255 || b < 0 || b > 255) {
-                            throw new Error(`LED RGB literals must be 0..255 (got ${r}, ${g}, ${b})`);
-                        }
-                        s(OP.HMI_LED, 2, r & 0xFF, g & 0xFF, b & 0xFF);
-                    } else {
-                        throw new Error('LED requires all 3 args to be vars (e.g. LED RED ZERO BLUE) or all 3 integers 0..255 — do not mix');
-                    }
+                    const fb = { f: 2 };
+                    const r = argVal(t[1], VAR_A, fb, 'LED');
+                    const g = argVal(t[2], VAR_B, fb, 'LED');
+                    const b = argVal(t[3], VAR_C, fb, 'LED');
+                    s(OP.HMI_LED, fb.f, r & 0xFFFF, g & 0xFFFF, b & 0xFFFF);
                 }
                 else if (cmd === 'BEEP' || cmd === 'HMI_BEEP') {
-                    if (t[1] == null) throw new Error('BEEP needs <freqHz> [ms]');
-                    const freq = parseImm(t[1], 'BEEP <freqHz>');
-                    const dur = t[2] != null ? parseImm(t[2], 'BEEP <ms>') : 50;
-                    s(OP.HMI_BEEP, 0, freq & 0xFFFF, 0, 0, dur);
+                    const fb = { f: 0 };
+                    const freq = argVal(t[1], VAR_A, fb, 'BEEP');
+                    const dur = t[2] != null ? argVal(t[2], VAR_VAL, fb, 'BEEP') : 50;
+                    s(OP.HMI_BEEP, fb.f, freq & 0xFFFF, 0, 0, dur);
                 }
                 else if (cmd === 'SET' || cmd === 'REG_SET') {
                     const dst = vIdx(t[1]); if (dst < 0) throw new Error('Unknown var: ' + t[1]);
@@ -1790,31 +1784,41 @@ LED 0 180 255"></textarea>
                     else s(alu, 0, dst, 0, 0, parseImm(t[4], 'CALC'));
                 }
                 else if (cmd === 'MAP') {
-                // MAP dst = src inLo inHi outLo outHi
-                const dst = vIdx(t[1]), src = vIdx(t[2]);
-                if (dst < 0 || src < 0) throw new Error('MAP: unknown var');
-                const [inLo, inHi, outLo, outHi] = [3, 4, 5, 6].map(i => parseImm(t[i], 'MAP range'));
-                if (inLo === inHi) throw new Error('MAP: source range is empty');
+                    const dst = vIdx(t[1]), src = vIdx(t[2]);
+                    if (dst < 0 || src < 0) throw new Error('MAP: unknown var');
+                    const [inLo, inHi, outLo, outHi] = [3, 4, 5, 6].map(i => parseImm(t[i], 'MAP range'));
+                    if (inLo === inHi) throw new Error('MAP: source range is empty');
 
-                s(OP.REG_SET, 1, dst, src);                        // dst = src
-                s(OP.REG_SUB, 0, dst, 0, 0, inLo);                 // dst -= inLo
-                s(OP.REG_MUL, 0, dst, 0, 0, outHi - outLo);        // dst *= output span
-                s(OP.REG_DIV, 0, dst, 0, 0, inHi - inLo);          // dst /= input span
-                s(OP.REG_ADD, 0, dst, 0, 0, outLo);                // dst += outLo
-            }
+                    s(OP.REG_SET, 1, dst, src);
+                    s(OP.REG_SUB, 0, dst, 0, 0, inLo);
+                    s(OP.REG_MUL, 0, dst, 0, 0, outHi - outLo);
+                    s(OP.REG_DIV, 0, dst, 0, 0, inHi - inLo);
+                    s(OP.REG_ADD, 0, dst, 0, 0, outLo);
+                }
                 else if (cmd === 'CLAMP' || cmd === 'REG_CLAMP') {
                     const dst = vIdx(t[1]); if (dst < 0) throw new Error('Unknown var: ' + t[1]);
-                    const lo = parseImm(t[2], 'CLAMP <min>');
-                    const hi = parseImm(t[3], 'CLAMP <max>');
-                    s(OP.REG_CLAMP, 0, dst, lo & 0xFFFF, hi & 0xFFFF);
+                    const fb = { f: 0 };
+                    const lo = argVal(t[2], VAR_B, fb, 'CLAMP');
+                    const hi = argVal(t[3], VAR_C, fb, 'CLAMP');
+                    s(OP.REG_CLAMP, fb.f, dst, lo & 0xFFFF, hi & 0xFFFF);
                 }
                 else if (cmd === 'READ_INPUT' || cmd === 'REG_READ_INPUT') {
                     const dst = vIdx(t[1]); if (dst < 0) throw new Error('Unknown var: ' + t[1]);
                     const src = IN_SRC[(t[2] || '').toUpperCase()]; if (src == null) throw new Error('Bad input src: ' + t[2]);
                     s(OP.REG_READ_INPUT, 0, dst, src);
                 }
-                else if (cmd === 'GPIO_MODE') s(OP.GPIO_MODE, 0, parseNum(t[1]), 0, 0, parseNum(t[2]));
-                else if (cmd === 'GPIO_SET') s(OP.GPIO_SET, 0, parseNum(t[1]), 0, 0, parseNum(t[2]));
+                else if (cmd === 'GPIO_MODE') {
+                    const fb = { f: 0 };
+                    const pin = argVal(t[1], VAR_A, fb, 'GPIO_MODE');
+                    const mode = argVal(t[2], VAR_VAL, fb, 'GPIO_MODE');
+                    s(OP.GPIO_MODE, fb.f, pin & 0xFFFF, 0, 0, mode);
+                }
+                else if (cmd === 'GPIO_SET') {
+                    const fb = { f: 0 };
+                    const pin = argVal(t[1], VAR_A, fb, 'GPIO_SET');
+                    const lvl = argVal(t[2], VAR_VAL, fb, 'GPIO_SET');
+                    s(OP.GPIO_SET, fb.f, pin & 0xFFFF, 0, 0, lvl);
+                }
                 else if (cmd === 'GPIO_READ') { const r = vIdx(t[2]); if (r < 0) throw new Error('Unknown var: ' + t[2]); s(OP.GPIO_READ, 0, parseNum(t[1]), r); }
                 else if (cmd === 'I2C_READ_REG') {
                     const r = vIdx(t[3]); if (r < 0) throw new Error('Unknown var: ' + t[3]);
@@ -1838,24 +1842,22 @@ LED 0 180 255"></textarea>
             return steps;
         }
 
-        function resolveIfs(steps) {      // turns IF/END into skip counts
-                const out = [], open = [];
-                for (const st of steps) {
-                    if (st._end) { const i = open.pop(); out[i].b = out.length - i - 1; continue; }
-                    if (st._if) open.push(out.length);
-                    out.push({ ...st });
-                }
-                return out;
+        function resolveIfs(steps) {
+            const out = [], open = [];
+            for (const st of steps) {
+                if (st._end) { const i = open.pop(); out[i].b = out.length - i - 1; continue; }
+                if (st._if) open.push(out.length);
+                out.push({ ...st });
             }
+            return out;
+        }
 
         // v4 binary compiler matching Dongle LayoutFormat.h (4744 B)
-        // Desugars SUPPRESS / UNSUPPRESS into SKIP_IF_NOT guards at step 0 (blocks re-trigger, lets running hooks finish)
         function compileLayoutBinary() {
             const blob = parseBlob();
             const usedRegs = new Set();
             for (let i = 0; i < state.vars.length; i++) usedRegs.add(i);
 
-            // Pass 1: parse all non-empty hooks and record register usage + SUPPRESS/UNSUPPRESS directives
             const entries = [];
             for (const [k, body] of Object.entries(state.blocks)) {
                 if (!body || !body.trim()) continue;
@@ -1886,15 +1888,14 @@ LED 0 180 255"></textarea>
                 } else continue;
 
                 let rawSteps;
-                    try { rawSteps = compileSteps(body, usedRegs); }
-                    catch (e) { throw new Error(`${k}: ${e.message}`); }
+                try { rawSteps = compileSteps(body, usedRegs); }
+                catch (e) { throw new Error(`${k}: ${e.message}`); }
                 if (!rawSteps.length) continue;
                 const hold = hkName === 'ON_HOLD'
                     ? Math.min(255, Math.max(1, Math.round((state.params[k] || 500) / 10))) : 0;
                 entries.push({ key: k, layIdx, trigNorm, hkName, periodicName, trig, flags: state.suppress[k] ? 1 : 0, arg, rawSteps, hold });
             }
 
-            // Pass 1.5: resolve SUPPRESS / UNSUPPRESS target hook indices
             const targetedSet = new Set();
             const warnings = [];
             for (const e of entries) {
@@ -1910,7 +1911,6 @@ LED 0 180 255"></textarea>
                 }
             }
 
-            // Allocate hidden registers from R15 downward (skipping state.vars & explicit R<n> references)
             const targets = [...targetedSet].sort((a, b) => a - b);
             const freeRegs = [];
             for (let r = MAX_REGS - 1; r >= 0; r--) if (!usedRegs.has(r)) freeRegs.push(r);
@@ -1940,7 +1940,6 @@ LED 0 180 255"></textarea>
                 }
             }
 
-            // Pass 2: expand SUPPRESS/UNSUPPRESS directives and prepend step-0 guard to targeted hooks
             const hooks = [], allSteps = [];
             for (let i = 0; i < entries.length; i++) {
                 const e = entries[i];

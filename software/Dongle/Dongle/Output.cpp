@@ -461,7 +461,7 @@ void Output::halHmiLed(uint8_t /*flags*/, uint8_t r, uint8_t g, uint8_t b) {
 }
 
 void Output::halHmiBeep(uint16_t freqHz, uint16_t durationMs) {
-  if (_config_mode && !_live_phys) return;
+  if (_config_mode && !_live_hid) return;
   if (!_send_status) return;
   StatusPacket pkt{};
   pkt.flags = protocol::STATUS_FLAG_BEEP;

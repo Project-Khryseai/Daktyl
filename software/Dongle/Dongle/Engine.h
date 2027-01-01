@@ -46,13 +46,13 @@ public:
   explicit Engine(const Hal& hal);
 
   // Validates bounds once upfront; returns false without replacing current layout if invalid.
-  bool loadLayout(const Layout& layout, uint32_t nowMs);
+  bool loadLayout(const Layout& layout, uint32_t now_ms);
 
   // Call for each InputSnapshot drained from the ESP-NOW RX queue (inside the engine task).
-  void ingestSnapshot(const InputSnapshot& snap, uint32_t nowMs);
+  void ingestSnapshot(const InputSnapshot& snap, uint32_t now_ms);
 
   // Drive at 1 kHz (or pass elapsed ms since last call).
-  void tick(uint32_t dtMs, uint32_t nowMs);
+  void tick(uint32_t dtMs, uint32_t now_ms);
 
   // Introspection helpers for status logs / debugging / future StatusPacket
   uint8_t layerMask() const {
@@ -85,8 +85,9 @@ private:
     bool pop(Step& out);
   };
 
+  int32_t value(bool isVar, int32_t raw) const;
   bool validateLayout(const Layout& l) const;
-  void resetRuntime(uint32_t nowMs);
+  void resetRuntime(uint32_t now_ms);
   void setReg(uint16_t idx, int32_t val, bool valid);
   void stopHook(uint16_t idx);
   int32_t findHook(uint8_t layer, Trigger trig, uint16_t btn) const;
@@ -107,7 +108,7 @@ private:
   uint8_t lastTpFlags_ = 0;
   uint32_t lastTpDownMs_[2] = { 0, 0 };
 
-  void handleHolds(uint32_t nowMs);
+  void handleHolds(uint32_t now_ms);
   void handleLayerChanges();
 
   uint32_t holdPendingMask_ = 0;  // buttons waiting for ON_HOLD

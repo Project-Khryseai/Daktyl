@@ -11,8 +11,8 @@ constexpr uint8_t CAL_TRIGGER = 0;
 // ================ Complex input =================
 // Joystick
 static constexpr uint8_t PIN_JOY_SW = 36;      // VP  (input-only, ext. 10k pull-down R7)
-static constexpr uint8_t PIN_JOY_X = 34;       // D34 (input-only, ADC1_CH6)
-static constexpr uint8_t PIN_JOY_Y = 35;       // D35 (input-only, ADC1_CH7)
+static constexpr uint8_t PIN_JOY_X = 35;       // D34 (input-only, ADC1_CH6)
+static constexpr uint8_t PIN_JOY_Y = 34;       // D35 (input-only, ADC1_CH7)
 
 // Trackpad (I2C)
 static constexpr uint8_t PIN_SDA = 21;  // D21 (R8 4.7k pull-up)

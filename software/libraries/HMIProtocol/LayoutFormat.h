@@ -30,6 +30,12 @@ namespace daktyl
   static constexpr uint8_t FLAG_LED_RGB1 = 1u << 0; // layout indicator LED
   static constexpr uint8_t FLAG_LED_RGB2 = 1u << 1; // user LED
 
+  // High bits of Step::flags: operand is a register index instead of immediate
+  static constexpr uint8_t FLAG_VAR_A   = 1u << 5;
+  static constexpr uint8_t FLAG_VAR_B   = 1u << 6;
+  static constexpr uint8_t FLAG_VAR_C   = 1u << 7;
+  static constexpr uint8_t FLAG_VAR_VAL = 1u << 3; // only for ops that don't use bit 3 (e.g. WAIT_MS, HMI_BEEP, GPIO_SET)
+
   // REG_READ_INPUT sources (stored in s.b)
   enum class InputSrc : uint16_t
   {
