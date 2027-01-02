@@ -6,7 +6,7 @@ namespace daktyl
 {
 
   static constexpr uint32_t LAYOUT_MAGIC = 0x4C544B44u; // "DKTL"
-  static constexpr uint16_t LAYOUT_VERSION = 0x0400;    // v4: mouse/media, HMI LED/BEEP, analog/enc/pad triggers, math ALU
+  static constexpr uint16_t LAYOUT_VERSION = 0x0500;    // "Ensures both HMI and DONGLE need to be updated to work
 
   static constexpr uint16_t MAX_HOOKS = 64;
   static constexpr uint16_t MAX_STEPS = 256;
@@ -61,7 +61,7 @@ namespace daktyl
     PRESS = 0,   // triggerArg = buttonId (0..31)
     RELEASE,     // triggerArg = buttonId (0..31)
     PERIODIC,    // triggerArg = periodMs
-    HOLD,        // triggerArg = buttonId (0..31)
+    reserved,
     ENC_CW,      // triggerArg = encoder index (0 or 1)
     ENC_CCW,     // triggerArg = encoder index (0 or 1)
     ENC_CHANGE,  // triggerArg = encoder index (0 or 1)

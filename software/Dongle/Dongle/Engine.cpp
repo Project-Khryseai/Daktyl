@@ -116,7 +116,6 @@ void Engine::resetRuntime(uint32_t now_ms) {
   memset(hookStates_, 0, sizeof(hookStates_));
   memset(regs_, 0, sizeof(regs_));
   regValidMask_ = 0xFFFF;
-  holdPendingMask_ = 0;
   lastLayerMask_ = 0;
   layerMask_ = 1;
   memset(originLayer_, ORIGIN_NONE, sizeof(originLayer_));
@@ -132,7 +131,7 @@ void Engine::resetRuntime(uint32_t now_ms) {
 bool Engine::loadLayout(const Layout& layout, uint32_t now_ms) {
   if (!validateLayout(layout)) return false;
   layout_ = layout;
-  resetRuntime(now_ms);
+  runExitHooks();
   return true;
 }
 
@@ -196,19 +195,13 @@ void Engine::ingestSnapshot(const InputSnapshot& snap, uint32_t now_ms) {
         if ((layerMask_ & (1u << l)) == 0) continue;
         int32_t pIdx = findHook(l, Trigger::PRESS, btn);
         int32_t rIdx = findHook(l, Trigger::RELEASE, btn);
-        int32_t hIdx = findHook(l, Trigger::HOLD, btn);
-        if (pIdx < 0 && rIdx < 0 && hIdx < 0) continue;
+        if (pIdx < 0 && rIdx < 0) continue;
 
         originLayer_[btn] = static_cast<uint8_t>(l);
         if (pIdx >= 0) triggerHook(pIdx);
-        if (hIdx >= 0) {
-          pressedAtMs_[btn] = now_ms;
-          holdPendingMask_ |= mask;
-        }
         break;
       }
     } else {
-      holdPendingMask_ &= ~mask;
       uint8_t orig = originLayer_[btn];
       if (orig != ORIGIN_NONE) {
         int32_t rIdx = findHook(orig, Trigger::RELEASE, btn);
@@ -585,11 +578,9 @@ void Engine::drainTxQueue() {
 }
 
 void Engine::tick(uint32_t dtMs, uint32_t now_ms) {
+  // Failsafe: the handheld has been silent for too long.
   if (hasReceived_ && !deadmanFired_ && (now_ms - lastRxMs_ > DEADMAN_TIMEOUT_MS)) {
     deadmanFired_ = true;
-    handleHolds(now_ms);
-    handleLayerChanges();
-    layerMask_ = 1;
     memset(originLayer_, ORIGIN_NONE, sizeof(originLayer_));
     prevInput_.buttons = 0;
     txQueue_.clear();
@@ -600,12 +591,11 @@ void Engine::tick(uint32_t dtMs, uint32_t now_ms) {
     }
     if (hal_.hidReleaseAll) hal_.hidReleaseAll();
     if (hal_.safeOutputs) hal_.safeOutputs();
+    layerMask_ = 1;  // drop all shift layers; their ON_EXIT hooks run below
   }
 
-
-  if (hasReceived_ && !deadmanFired_) {
-    handleHolds(now_ms);
-  }
+  // Start ON_ENTER / ON_EXIT hooks for layers that changed since the last tick.
+  handleLayerChanges();
 
   for (uint16_t h = 0; h < layout_.hookCount; ++h) {
     const HookDef& def = layout_.hooks[h];
@@ -622,55 +612,77 @@ void Engine::tick(uint32_t dtMs, uint32_t now_ms) {
         st.nextRunMs = now_ms + def.triggerArg;
       }
     }
-
-    uint8_t budget = STEP_BUDGET_PER_HOOK;
-    while (st.active && st.waitMs == 0 && budget-- > 0) {
-      if (st.pc >= def.stepCount) {
-        st.active = 0;
-        break;
-      }
-
-      const Step& s = layout_.steps[def.stepOffset + st.pc];
-
-      if (s.op == Op::WAIT_MS) {
-        const int32_t ms = value((s.flags & FLAG_VAR_VAL) != 0, s.val);
-        st.waitMs = (ms > 0) ? static_cast<uint32_t>(ms) : 0u;
-        st.pc++;
-        if (st.waitMs > 0) break;
-        continue;
-      }
-
-      if (s.op == Op::SKIP) {
-        st.pc = clampPc(static_cast<uint32_t>(st.pc) + 1u + s.b, def.stepCount);
-        continue;
-      }
-
-      if (s.op == Op::SKIP_IF_NOT) {
-        uint32_t nextPc = static_cast<uint32_t>(st.pc) + 1u;
-        if (!evalCmp(s)) nextPc += s.b;
-        st.pc = clampPc(nextPc, def.stepCount);
-        continue;
-      }
-
-      if (isQueuedOutput(s.op)) {
-        if (!enqueueOutput(s)) break;  // backpressure: retry same step next tick
-        st.pc++;
-        continue;
-      }
-
-      execInline(h, def, s);
-      if (!st.active) break;  // STOP_HOOK cancelled self
-      st.pc++;
-    }
-
-    if (st.pc >= def.stepCount) {
-      st.active = 0;
-    }
+    runHook(h);
   }
 
   drainTxQueue();
 }
 
+
+// Runs one hook until it finishes, hits a DELAY, or uses up its step budget.
+void Engine::runHook(uint16_t h) {
+  const HookDef& def = layout_.hooks[h];
+  HookState& st = hookStates_[h];
+
+  uint8_t budget = STEP_BUDGET_PER_HOOK;
+  while (st.active && st.waitMs == 0 && budget-- > 0) {
+    if (st.pc >= def.stepCount) {
+      st.active = 0;
+      break;
+    }
+
+    const Step& s = layout_.steps[def.stepOffset + st.pc];
+
+    if (s.op == Op::WAIT_MS) {
+      const int32_t ms = value((s.flags & FLAG_VAR_VAL) != 0, s.val);
+      st.waitMs = (ms > 0) ? static_cast<uint32_t>(ms) : 0u;
+      st.pc++;
+      if (st.waitMs > 0) break;
+      continue;
+    }
+
+    if (s.op == Op::SKIP) {
+      st.pc = clampPc(static_cast<uint32_t>(st.pc) + 1u + s.b, def.stepCount);
+      continue;
+    }
+
+    if (s.op == Op::SKIP_IF_NOT) {
+      uint32_t nextPc = static_cast<uint32_t>(st.pc) + 1u;
+      if (!evalCmp(s)) nextPc += s.b;
+      st.pc = clampPc(nextPc, def.stepCount);
+      continue;
+    }
+
+    if (isQueuedOutput(s.op)) {
+      if (!enqueueOutput(s)) break;  // queue full: retry this step later
+      st.pc++;
+      continue;
+    }
+
+    execInline(h, def, s);
+    if (!st.active) break;  // the hook stopped itself
+    st.pc++;
+  }
+
+  if (st.pc >= def.stepCount) st.active = 0;
+}
+
+// Runs ON_EXIT of all active layers to completion, before the layout is replaced.
+// DELAY is skipped here. This always ends, because scripts can only jump forward.
+void Engine::runExitHooks() {
+  for (uint8_t l = 0; l < MAX_LAYERS; ++l) {
+    if ((layerMask_ & (1u << l)) == 0) continue;
+    const int32_t idx = findHook(l, Trigger::LAYER_EXIT, 0);
+    if (idx < 0) continue;
+
+    triggerHook(idx);
+    while (hookStates_[idx].active) {
+      hookStates_[idx].waitMs = 0;
+      runHook(idx);
+      drainTxQueue();
+    }
+  }
+}
 void Engine::fireLayerTrigger(Trigger trig, uint16_t arg) {
   for (int l = MAX_LAYERS - 1; l >= 0; --l) {
     if ((layerMask_ & (1u << l)) == 0) continue;
@@ -698,23 +710,7 @@ int32_t Engine::readInputSrc(InputSrc src) const {
   return 0;
 }
 
-void Engine::handleHolds(uint32_t now_ms) {
-  for (uint8_t btn = 0; btn < NUM_BUTTONS; ++btn) {
-    const uint32_t mask = 1u << btn;
-    if ((holdPendingMask_ & mask) == 0) continue;
 
-    const int32_t idx = findHook(originLayer_[btn], Trigger::HOLD, btn);
-    if (idx < 0) continue;
-
-    uint32_t holdMs = layout_.hooks[idx].holdTime * 10u;
-    if (holdMs == 0) holdMs = 500;
-
-    if (now_ms - pressedAtMs_[btn] >= holdMs) {
-      triggerHook(idx);
-      holdPendingMask_ &= ~mask;  // fire once per press
-    }
-  }
-}
 
 void Engine::handleLayerChanges() {
   const uint8_t changed = layerMask_ ^ lastLayerMask_;

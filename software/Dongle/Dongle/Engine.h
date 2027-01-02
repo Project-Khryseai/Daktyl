@@ -99,6 +99,9 @@ private:
   static bool isQueuedOutput(Op op);
   static uint16_t clampPc(uint32_t pc, uint16_t stepCount);
 
+  void runHook(uint16_t idx);
+  void runExitHooks();
+
   void fireLayerTrigger(Trigger trig, uint16_t arg);
   int32_t readInputSrc(InputSrc src) const;
 
@@ -108,11 +111,8 @@ private:
   uint8_t lastTpFlags_ = 0;
   uint32_t lastTpDownMs_[2] = { 0, 0 };
 
-  void handleHolds(uint32_t now_ms);
   void handleLayerChanges();
 
-  uint32_t holdPendingMask_ = 0;  // buttons waiting for ON_HOLD
-  uint32_t pressedAtMs_[NUM_BUTTONS]{};
   uint8_t lastLayerMask_ = 0;
 
   Hal hal_;

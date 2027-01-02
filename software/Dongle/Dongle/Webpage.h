@@ -557,7 +557,7 @@ static const char kIndexHtml[] PROGMEM = R"DAKTYL_HTML(<!doctype html>
                 <select id="hookSel" title="EventHook"></select>
                 <button id="addPeriodicBtn" title="Add PERIODIC loop on current layer">+Periodic</button>
                 <input id="paramMs" type="number" min="1" max="60000" style="width:74px" class="hidden"
-                    title="Hold threshold or periodic interval (ms)">
+                    title="Periodic interval (ms)">
                 <label class="chk"
                     title="Ignore re-trigger while this hook is already running (hook flag bit 0). Distinct from SUPPRESS/UNSUPPRESS commands."><input
                         id="suppressChk" type="checkbox">no-reenter</label>
@@ -670,13 +670,13 @@ LED 0 180 255"></textarea>
     <script>
         const HOOKS = {
             LAYOUT: ['ON_ENTER', 'ON_EXIT'],
-            BTN_1: ['ON_PRESS', 'ON_RELEASE', 'ON_HOLD'],
-            BTN_2: ['ON_PRESS', 'ON_RELEASE', 'ON_HOLD'],
-            BTN_3: ['ON_PRESS', 'ON_RELEASE', 'ON_HOLD'],
-            BTN_4: ['ON_PRESS', 'ON_RELEASE', 'ON_HOLD'],
-            SPDT: ['ON_PRESS', 'ON_RELEASE', 'ON_HOLD'],
-            ENC_SW: ['ON_PRESS', 'ON_RELEASE', 'ON_HOLD'],
-            JOY_SW: ['ON_PRESS', 'ON_RELEASE', 'ON_HOLD'],
+            BTN_1: ['ON_PRESS', 'ON_RELEASE'],
+            BTN_2: ['ON_PRESS', 'ON_RELEASE'],
+            BTN_3: ['ON_PRESS', 'ON_RELEASE'],
+            BTN_4: ['ON_PRESS', 'ON_RELEASE'],
+            SPDT: ['ON_PRESS', 'ON_RELEASE'],
+            ENC_SW: ['ON_PRESS', 'ON_RELEASE'],
+            JOY_SW: ['ON_PRESS', 'ON_RELEASE'],
             ENC: ['ON_CW', 'ON_CCW', 'ON_CHANGE'],
             JOY: ['ON_CHANGE'],
             PAD: ['ON_TAP', 'ON_TAP_2', 'ON_CHANGE'],
@@ -770,7 +770,7 @@ LED 0 180 255"></textarea>
         const hexToRgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) || 0);
         const isPeriodicSel = () => curTrig === 'LAYOUT' && curHook.startsWith('PERIODIC:');
         const validName = s => /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(s);
-        const needsMs = h => h === 'ON_HOLD' || h.startsWith('PERIODIC:');
+        const needsMs = h => h === h.startsWith('PERIODIC:');
         const blockKey = (layer, trig, hook) => `${layer}:${trig}:${hook}`;
 
         function getPeriodics(layer) {
@@ -891,8 +891,7 @@ LED 0 180 255"></textarea>
                     out.push('', `[${parts[0]} LAYOUT ${parts[2]}${sup}]`, body);
                 } else {
                     const [lay, trig, hook] = parts;
-                    const ms = hook === 'ON_HOLD' ? ` ${s.params[k] || 500}` : '';
-                    out.push('', `[${lay} ${trig} ${hook}${ms}${sup}]`, body);
+                    out.push('', `[${lay} ${trig} ${hook}${sup}]`, body);
                 }
             }
             return out.join('\n') + '\n';
@@ -905,7 +904,8 @@ LED 0 180 255"></textarea>
             syncHookCodeHighlights();
             state.suppress[k] = $('suppressChk').checked;
             if (needsMs(curHook)) {
-                state.params[k] = Math.max(1, parseInt($('paramMs').value, 10) || (curHook.startsWith('PERIODIC:') ? 20 : 500));
+                const periodic = curHook.startsWith('PERIODIC:');
+                state.params[k] = Math.max(1, Math.min(60000, parseInt($('paramMs').value, 10) || 20));
             }
             if ($('blobHex')) state.blobHex = $('blobHex').value;
             localCache[curSlot] = serializeObj(state);
@@ -1046,25 +1046,13 @@ LED 0 180 255"></textarea>
                 const down = (mask & (1 << bit)) !== 0;
                 const was = (prevBtns & (1 << bit)) !== 0;
                 if (down && !was) {
-                    btnDownAt[t] = now; holdFired[t] = false;
                     fireHook(t, 'ON_PRESS');
                 } else if (!down && was) {
-                    btnDownAt[t] = 0; holdFired[t] = false;
-                    hookHeld[`${t}:ON_HOLD`] = false;
                     fireHook(t, 'ON_RELEASE');
                 }
                 hookHeld[`${t}:ON_PRESS`] = down;
-                if (down && !holdFired[t]) {
-                    const holdMs = state.params[blockKey(curLayer, t, 'ON_HOLD')]
-                        || state.params[blockKey('base', t, 'ON_HOLD')] || 500;
-                    if (now - (btnDownAt[t] || now) >= holdMs) {
-                        holdFired[t] = true;
-                        hookHeld[`${t}:ON_HOLD`] = true;
-                        fireHook(t, 'ON_HOLD', `${holdMs}ms`);
-                    }
-                }
                 const bv = $(`hval_${t}`);
-                if (bv) bv.textContent = down ? (holdFired[t] ? 'HOLD' : 'DOWN') : '';
+                if (bv) bv.textContent = down ? 'DOWN' : '';
             }
             prevBtns = mask;
             paintHooks();
@@ -1163,7 +1151,7 @@ LED 0 180 255"></textarea>
             }
             const showMs = needsMs(curHook);
             $('paramMs').classList.toggle('hidden', !showMs);
-            $('paramMs').title = isPeriodicSel() ? 'Periodic interval (ms)' : 'Hold threshold (ms)';
+            $('paramMs').title = 'Periodic interval (ms)';
             $('delBlockBtn').textContent = isPeriodicSel() ? 'Del Periodic' : 'Clear';
             if (curTrig === 'LAYOUT') {
                 $('blockHint').textContent = isPeriodicSel()
@@ -1399,6 +1387,7 @@ LED 0 180 255"></textarea>
             if (isPeriodicSel()) renderHookMatrix();
             refreshPreview();
         };
+        $('paramMs').onchange = () => { $('paramMs').value = state.params[blockKey(curLayer, curTrig, curHook)]; };
         $('previewDet').ontoggle = refreshPreview;
 
         $('addPeriodicBtn').onclick = () => openNewPeriodic();
@@ -1512,7 +1501,7 @@ LED 0 180 255"></textarea>
         const LAYOUT_SIZE = 4744, MAX_HOOKS = 64, MAX_STEPS = 256, MAX_BLOB = 1024, MAX_REGS = 16;
 
         const BTN_MAP = { SPDT: 0, SW4: 1, BTN_4: 1, SW3: 2, BTN_3: 2, SW2: 3, BTN_2: 3, SW1: 4, BTN_1: 4, ENC_SW: 6, ENC2_SW: 6, JOY_SW: 7 };
-        const TRIG_ID = { PRESS: 0, RELEASE: 1, PERIODIC: 2, HOLD: 3, ENC_CW: 4, ENC_CCW: 5, ENC_CHANGE: 6, JOY_CHANGE: 7, PAD_CHANGE: 8, PAD_TAP: 9, PAD_TAP_2: 10, LAYER_ENTER: 11, LAYER_EXIT: 12 };
+        const TRIG_ID = { PRESS: 0, RELEASE: 1, PERIODIC: 2, ENC_CW: 3, ENC_CCW: 4, ENC_CHANGE: 5, JOY_CHANGE: 6, PAD_CHANGE: 7, PAD_TAP: 8, PAD_TAP_2: 9, LAYER_ENTER: 10, LAYER_EXIT: 11 };
         const OP = {
             NOP: 0, WAIT_MS: 1, SKIP: 2, SKIP_IF_NOT: 3, STOP_HOOK: 4,
             LAYER_SET: 5, LAYER_CLEAR: 6, LAYER_TOGGLE: 7,
@@ -1884,16 +1873,15 @@ LED 0 180 255"></textarea>
                     trig = hkName === 'ON_TAP' ? TRIG_ID.PAD_TAP : hkName === 'ON_TAP_2' ? TRIG_ID.PAD_TAP_2 : TRIG_ID.PAD_CHANGE; arg = 0;
                 } else if (BTN_MAP[trigName] != null) {
                     arg = BTN_MAP[trigName];
-                    trig = hkName === 'ON_RELEASE' ? TRIG_ID.RELEASE : hkName === 'ON_HOLD' ? TRIG_ID.HOLD : TRIG_ID.PRESS;
+                    trig = hkName === 'ON_RELEASE' ? TRIG_ID.RELEASE : TRIG_ID.PRESS;
                 } else continue;
-
+                
+                if (hkName === 'ON_HOLD') throw new Error(`${k}: ON_HOLD was removed, use DELAY in ON_PRESS`);
                 let rawSteps;
                 try { rawSteps = compileSteps(body, usedRegs); }
                 catch (e) { throw new Error(`${k}: ${e.message}`); }
                 if (!rawSteps.length) continue;
-                const hold = hkName === 'ON_HOLD'
-                    ? Math.min(255, Math.max(1, Math.round((state.params[k] || 500) / 10))) : 0;
-                entries.push({ key: k, layIdx, trigNorm, hkName, periodicName, trig, flags: state.suppress[k] ? 1 : 0, arg, rawSteps, hold });
+                entries.push({ key: k, layIdx, trigNorm, hkName, periodicName, trig, flags: state.suppress[k] ? 1 : 0, arg, rawSteps});
             }
 
             const targetedSet = new Set();
@@ -1975,7 +1963,7 @@ LED 0 180 255"></textarea>
                     }
                 }
                 finalSteps.push(...bodySteps);
-                hooks.push({ layer: e.layIdx, trigger: e.trig, flags: e.flags, triggerArg: e.arg, stepOffset: allSteps.length, stepCount: finalSteps.length, hold: e.hold });
+                hooks.push({ layer: e.layIdx, trigger: e.trig, flags: e.flags, triggerArg: e.arg, stepOffset: allSteps.length, stepCount: finalSteps.length});
                 allSteps.push(...finalSteps);
             }
 
@@ -1986,7 +1974,7 @@ LED 0 180 255"></textarea>
             const dv = new DataView(out.buffer);
             hooks.forEach((h, i) => {
                 const o = i * 10;
-                dv.setUint8(o, h.layer); dv.setUint8(o + 1, h.trigger); dv.setUint8(o + 2, h.flags); dv.setUint8(o + 3, h.hold);
+                dv.setUint8(o, h.layer); dv.setUint8(o + 1, h.trigger); dv.setUint8(o + 2, h.flags); dv.setUint8(o + 3, 0);
                 dv.setUint16(o + 4, h.triggerArg, true); dv.setUint16(o + 6, h.stepOffset, true); dv.setUint16(o + 8, h.stepCount, true);
             });
             allSteps.forEach((st, i) => {
