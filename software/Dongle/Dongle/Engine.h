@@ -100,7 +100,6 @@ private:
   static uint16_t clampPc(uint32_t pc, uint16_t stepCount);
 
   void runHook(uint16_t idx);
-  void runExitHooks();
 
   void fireLayerTrigger(Trigger trig, uint16_t arg);
   int32_t readInputSrc(InputSrc src) const;
@@ -127,6 +126,10 @@ private:
   bool hasReceived_ = false;
   bool deadmanFired_ = false;
   TxQueue txQueue_{};
+
+  Layout pending_{};  // next layout, waiting for ON_EXIT to finish
+  bool switching_ = false;
+  bool hooksRunning() const;
 };
 
 }  // namespace daktyl

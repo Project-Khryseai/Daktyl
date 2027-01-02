@@ -128,11 +128,27 @@ void Engine::resetRuntime(uint32_t now_ms) {
   }
 }
 
-bool Engine::loadLayout(const Layout& layout, uint32_t now_ms) {
+// Starts a layout switch. tick() completes it once the ON_EXIT hooks are done.
+bool Engine::loadLayout(const Layout& layout, uint32_t /*now_ms*/) {
   if (!validateLayout(layout)) return false;
-  layout_ = layout;
-  runExitHooks();
+  pending_ = layout;
+  if (switching_) return true;  // already exiting, only the target changes
+  switching_ = true;
+
+  for (uint16_t i = 0; i < layout_.hookCount; ++i) stopHook(i);
+  for (uint8_t l = 0; l < MAX_LAYERS; ++l) {
+    if ((layerMask_ & (1u << l)) == 0) continue;
+    const int32_t idx = findHook(l, Trigger::LAYER_EXIT, 0);
+    if (idx >= 0) triggerHook(idx);
+  }
   return true;
+}
+
+bool Engine::hooksRunning() const {
+  for (uint16_t i = 0; i < layout_.hookCount; ++i) {
+    if (hookStates_[i].active) return true;
+  }
+  return false;
 }
 
 void Engine::setReg(uint16_t idx, int32_t val, bool valid) {
@@ -182,6 +198,12 @@ void Engine::ingestSnapshot(const InputSnapshot& snap, uint32_t now_ms) {
   hasReceived_ = true;
   deadmanFired_ = false;
   lastRxMs_ = now_ms;
+
+  if (switching_) {
+    prevInput_ = snap;
+    lastTpFlags_ = snap.tpFlags;
+    return;
+  }
 
   uint32_t changed = prevInput_.buttons ^ snap.buttons;
   for (uint8_t btn = 0; btn < NUM_BUTTONS && changed != 0; ++btn) {
@@ -579,7 +601,7 @@ void Engine::drainTxQueue() {
 
 void Engine::tick(uint32_t dtMs, uint32_t now_ms) {
   // Failsafe: the handheld has been silent for too long.
-  if (hasReceived_ && !deadmanFired_ && (now_ms - lastRxMs_ > DEADMAN_TIMEOUT_MS)) {
+  if (!switching_ && hasReceived_ && !deadmanFired_ && (now_ms - lastRxMs_ > DEADMAN_TIMEOUT_MS)) {
     deadmanFired_ = true;
     memset(originLayer_, ORIGIN_NONE, sizeof(originLayer_));
     prevInput_.buttons = 0;
@@ -595,7 +617,7 @@ void Engine::tick(uint32_t dtMs, uint32_t now_ms) {
   }
 
   // Start ON_ENTER / ON_EXIT hooks for layers that changed since the last tick.
-  handleLayerChanges();
+  if (!switching_) handleLayerChanges();
 
   for (uint16_t h = 0; h < layout_.hookCount; ++h) {
     const HookDef& def = layout_.hooks[h];
@@ -604,7 +626,7 @@ void Engine::tick(uint32_t dtMs, uint32_t now_ms) {
     st.waitMs = (st.waitMs > dtMs) ? (st.waitMs - dtMs) : 0u;
 
     const bool layerOn = (layerMask_ & (1u << def.layer)) != 0;
-    if (def.trigger == Trigger::PERIODIC && layerOn && !st.active && def.triggerArg > 0) {
+    if (!switching_ && def.trigger == Trigger::PERIODIC && layerOn && !st.active && def.triggerArg > 0) {
       if (static_cast<int32_t>(now_ms - st.nextRunMs) >= 0) {
         st.active = 1;
         st.pc = 0;
@@ -616,6 +638,11 @@ void Engine::tick(uint32_t dtMs, uint32_t now_ms) {
   }
 
   drainTxQueue();
+  if (switching_ && !hooksRunning() && txQueue_.count == 0) {
+    layout_ = pending_;
+    resetRuntime(now_ms);  // the new ON_ENTER runs on the next tick
+    switching_ = false;
+  }
 }
 
 
@@ -667,22 +694,7 @@ void Engine::runHook(uint16_t h) {
   if (st.pc >= def.stepCount) st.active = 0;
 }
 
-// Runs ON_EXIT of all active layers to completion, before the layout is replaced.
-// DELAY is skipped here. This always ends, because scripts can only jump forward.
-void Engine::runExitHooks() {
-  for (uint8_t l = 0; l < MAX_LAYERS; ++l) {
-    if ((layerMask_ & (1u << l)) == 0) continue;
-    const int32_t idx = findHook(l, Trigger::LAYER_EXIT, 0);
-    if (idx < 0) continue;
 
-    triggerHook(idx);
-    while (hookStates_[idx].active) {
-      hookStates_[idx].waitMs = 0;
-      runHook(idx);
-      drainTxQueue();
-    }
-  }
-}
 void Engine::fireLayerTrigger(Trigger trig, uint16_t arg) {
   for (int l = MAX_LAYERS - 1; l >= 0; --l) {
     if ((layerMask_ & (1u << l)) == 0) continue;
